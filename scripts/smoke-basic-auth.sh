@@ -13,7 +13,8 @@ set +x
 set -euo pipefail
 
 export -n BASIC_AUTH_USER BASIC_AUTH_PASS
-HERE=$(CDPATH="" cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+script=$(realpath -- "${BASH_SOURCE[0]}")
+HERE=$(dirname -- "$script")
 # shellcheck source=scripts/curl-auth-config.sh
 . "$HERE/curl-auth-config.sh"
 
@@ -46,6 +47,7 @@ auth_dir=$(umask 077 && mktemp -d -- "${TMPDIR:-/tmp}/smoke.XXXXXX")
 # shellcheck disable=SC2329
 cleanup() {
   local status=$?
+  set +f  # Expand the private cleanup pattern even under bash -f.
   if ! rm -f -- "$auth_dir"/curl-auth.* || ! rmdir -- "$auth_dir"; then
     log "::error::temporary login cleanup failed"
     if [ "$status" -eq 0 ]; then status=1; fi
@@ -53,7 +55,7 @@ cleanup() {
   exit "$status"
 }
 trap 'cleanup' EXIT
-auth_config=$(TMPDIR="$auth_dir" curl_auth_config_create "$BASIC_AUTH_USER" "$BASIC_AUTH_PASS") || exit 64
+auth_config=$(TMPDIR="$auth_dir" curl_auth_config_create "$BASIC_AUTH_USER" "$BASIC_AUTH_PASS") || exit $?
 failed=0
 
 for path in $PATHS; do

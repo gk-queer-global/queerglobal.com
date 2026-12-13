@@ -5,14 +5,14 @@
 # `curl` on PATH to see what a process listing on the runner would show.
 set -euo pipefail
 {
-  if [[ -v BASIC_AUTH_USER || -v BASIC_AUTH_PASS ]]; then printf 'INHERITED\n'; fi
+  if [[ ${BASIC_AUTH_USER+x} || ${BASIC_AUTH_PASS+x} ]]; then printf 'INHERITED\n'; fi
   printf 'ARGV'
   for a in "$@"; do printf '\x1f%s' "$a"; done
   printf '\n'
   prev=
   for a in "$@"; do
     if [ "$prev" = "-K" ]; then
-      printf 'CONFIG\x1f%s\x1f%s\n' "$a" "$(stat -c %a "$a")"
+      printf 'CONFIG\x1f%s\x1f%s\n' "$a" "$(python3 -c 'import os, stat, sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$a")"
     fi
     prev=$a
   done

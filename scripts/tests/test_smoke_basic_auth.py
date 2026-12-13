@@ -101,7 +101,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
             TMPDIR=self.cfgdir,
         )
         return subprocess.run(
-            ["bash", *(["-x"] if trace else []), SCRIPT, f"http://127.0.0.1:{port}"],
+            ["bash", *(["-xf"] if trace else []), SCRIPT, f"http://127.0.0.1:{port}"],
             capture_output=True,
             text=True,
             env=env,
@@ -143,9 +143,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
 
     def test_cleanup_failure_fails_the_run(self):
         stub = os.path.join(self.bin, "rmdir")
-        with open(stub, "w", encoding="utf-8") as fh:
-            fh.write("#!/bin/sh\nexit 1\n")
-        os.chmod(stub, 0o700)
+        os.symlink(shutil.which("false"), stub)
         login = secrets.token_hex(8)
         proc = self.run_smoke("u", login, "u", login)
         self.assertNotEqual(proc.returncode, 0)
