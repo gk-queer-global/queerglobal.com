@@ -9,6 +9,7 @@
 #
 # The credentials go to curl through a mode-600 config file (`curl -K`) that
 # is deleted on exit, never as a command-line argument (GKT-1658).
+set +x
 set -euo pipefail
 
 export -n BASIC_AUTH_USER BASIC_AUTH_PASS
@@ -41,7 +42,17 @@ check_status() {
 }
 
 auth_dir=$(umask 077 && mktemp -d -- "${TMPDIR:-/tmp}/smoke.XXXXXX")
-trap 'rm -f -- "$auth_dir"/curl-auth.*; rmdir -- "$auth_dir"' EXIT
+# Invoked indirectly by the EXIT trap below.
+# shellcheck disable=SC2329
+cleanup() {
+  local status=$?
+  if ! rm -f -- "$auth_dir"/curl-auth.* || ! rmdir -- "$auth_dir"; then
+    log "::error::temporary login cleanup failed"
+    if [ "$status" -eq 0 ]; then status=1; fi
+  fi
+  exit "$status"
+}
+trap 'cleanup' EXIT
 auth_config=$(TMPDIR="$auth_dir" curl_auth_config_create "$BASIC_AUTH_USER" "$BASIC_AUTH_PASS") || exit 64
 failed=0
 

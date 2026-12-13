@@ -3,6 +3,7 @@
 # appear in curl's argument list (where `ps` or /proc/<pid>/cmdline on the
 # same runner could read them). Source this file; it defines functions only.
 #
+#   set +x  # Disable tracing before expanding arguments at the call site.
 #   source scripts/curl-auth-config.sh
 #   config=$(curl_auth_config_create "$1" "$pass") || exit 64
 #   trap 'curl_auth_config_remove "$config"' EXIT

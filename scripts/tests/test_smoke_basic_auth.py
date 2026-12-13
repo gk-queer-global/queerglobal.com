@@ -79,7 +79,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
         self.cfgdir = os.path.join(self.tmp, "cfg")
         os.mkdir(self.cfgdir)
 
-    def run_smoke(self, site_user, site_pass, user, password, paths="/ /about/"):
+    def run_smoke(self, site_user, site_pass, user, password, paths="/ /about/", trace=False):
         fake = subprocess.Popen(
             [sys.executable, "-I", FAKE],
             stdout=subprocess.PIPE,
@@ -101,7 +101,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
             TMPDIR=self.cfgdir,
         )
         return subprocess.run(
-            ["bash", SCRIPT, f"http://127.0.0.1:{port}"],
+            ["bash", *(["-x"] if trace else []), SCRIPT, f"http://127.0.0.1:{port}"],
             capture_output=True,
             text=True,
             env=env,
@@ -133,10 +133,23 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
 
     def test_pass_keeps_password_off_argv_and_removes_config(self):
         login = "pw-" + secrets.token_hex(8)  # random per run, never a fixed value
-        proc = self.run_smoke("u", login, "u", login)
+        user = "name-" + secrets.token_hex(8)
+        proc = self.run_smoke(user, login, user, login, trace=True)
+        self.assertNotIn(user, proc.stdout + proc.stderr)
+        self.assert_secret_never_on_command_line(user)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assert_secret_never_on_command_line(login)
         self.assertNotIn(login, proc.stdout + proc.stderr)
+
+    def test_cleanup_failure_fails_the_run(self):
+        stub = os.path.join(self.bin, "rmdir")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(stub, 0o700)
+        login = secrets.token_hex(8)
+        proc = self.run_smoke("u", login, "u", login)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("temporary login cleanup failed", proc.stderr)
 
     def test_fail_still_removes_config(self):
         wrong = "pw-" + secrets.token_hex(8)
