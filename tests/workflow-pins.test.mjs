@@ -84,5 +84,7 @@ describe("this repo's workflows", () => {
     assert.match(config, /^version:\s*2\s*$/m);
     const entry = /-\s*package-ecosystem:\s*["']?github-actions["']?\s*\n\s+directory:\s*["']?\/["']?\s*$/m;
     assert.match(config, entry, "a github-actions entry with directory: /");
+    const days = /cooldown:\s*\n\s+default-days:\s*(\d+)/.exec(config);
+    assert.ok(days && Number(days[1]) >= 3, "a cooldown of at least 3 days before proposing a new release");
   });
 });

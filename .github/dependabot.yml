@@ -8,6 +8,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release before proposing it, so a hijacked or
+    # broken action version has time to be caught and pulled first.
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns: ["*"]
