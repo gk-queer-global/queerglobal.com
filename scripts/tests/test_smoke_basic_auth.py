@@ -111,6 +111,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
     def calls(self):
         with open(self.log, encoding="utf-8") as fh:
             rows = [line.rstrip("\n").split("\x1f") for line in fh]
+        self.assertNotIn(['INHERITED'], rows)
         argvs = [r[1:] for r in rows if r[0] == "ARGV"]
         configs = [(r[1], r[2]) for r in rows if r[0] == "CONFIG"]
         return argvs, configs

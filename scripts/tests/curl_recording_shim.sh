@@ -5,6 +5,7 @@
 # `curl` on PATH to see what a process listing on the runner would show.
 set -euo pipefail
 {
+  if [[ -v BASIC_AUTH_USER || -v BASIC_AUTH_PASS ]]; then printf 'INHERITED\n'; fi
   printf 'ARGV'
   for a in "$@"; do printf '\x1f%s' "$a"; done
   printf '\n'

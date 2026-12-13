@@ -11,6 +11,7 @@
 # is deleted on exit, never as a command-line argument (GKT-1658).
 set -euo pipefail
 
+export -n BASIC_AUTH_USER BASIC_AUTH_PASS
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/curl-auth-config.sh
 . "$HERE/curl-auth-config.sh"
@@ -39,9 +40,9 @@ check_status() {
   log "ok HTTP $want $url"
 }
 
-auth_config=""
-trap 'curl_auth_config_remove "$auth_config"' EXIT
-auth_config=$(curl_auth_config_create "$BASIC_AUTH_USER" "$BASIC_AUTH_PASS") || exit 64
+auth_dir=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/smoke.XXXXXX")
+trap 'rm -f -- "$auth_dir"/curl-auth.*; rmdir -- "$auth_dir"' EXIT
+auth_config=$(TMPDIR="$auth_dir" curl_auth_config_create "$BASIC_AUTH_USER" "$BASIC_AUTH_PASS") || exit 64
 failed=0
 
 for path in $PATHS; do
