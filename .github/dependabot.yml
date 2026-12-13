@@ -1,0 +1,19 @@
+# GKT-1655: keep the SHA-pinned GitHub Actions current. Dependabot updates the
+# commit SHA and the "# vX.Y.Z" comment together, so a pin never goes stale
+# and never falls back to a movable tag. tests/workflow-pins.test.mjs checks
+# that this entry exists and that every `uses:` stays pinned.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Wait a week after a release before proposing it, so a hijacked or
+    # broken action version has time to be caught and pulled first.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
