@@ -2,7 +2,9 @@
 # Load TF_VAR_bootstrap_state_passphrase from the bootstrap Doppler config, or create it on first run.
 # Keep the passphrase out of xtrace output even when the caller runs with set -x.
 _passphrase_xtrace=0
-case "$-" in *x*) _passphrase_xtrace=1 ;; esac
+if [[ $- == *x* ]]; then
+  _passphrase_xtrace=1
+fi
 { set +x; } 2>/dev/null
 set -euo pipefail
 

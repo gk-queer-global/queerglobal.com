@@ -5,7 +5,11 @@
 # apply a destroy plan that touches anything other than this stack's Worker and domain.
 set -euo pipefail
 
-marker_file="${1:?usage: run-infra-first-deploy-cleanup.sh <previous-worker-version-file>}"
+if [ -z "${1:-}" ]; then
+  echo "usage: run-infra-first-deploy-cleanup.sh PREVIOUS_WORKER_VERSION_FILE" >&2
+  exit 1
+fi
+marker_file="$1"
 
 umask 077
 tmp=$(mktemp -d)

@@ -14,8 +14,14 @@ on_err() {
 }
 trap 'on_err $LINENO' ERR
 
-: "${TF_VAR_bootstrap_state_passphrase:?current passphrase required (TF_VAR_bootstrap_state_passphrase)}"
-: "${TF_VAR_bootstrap_state_passphrase_next:?new passphrase required (TF_VAR_bootstrap_state_passphrase_next)}"
+if [ -z "${TF_VAR_bootstrap_state_passphrase:-}" ]; then
+  echo "TF_VAR_bootstrap_state_passphrase: current passphrase required (TF_VAR_bootstrap_state_passphrase)" >&2
+  exit 1
+fi
+if [ -z "${TF_VAR_bootstrap_state_passphrase_next:-}" ]; then
+  echo "TF_VAR_bootstrap_state_passphrase_next: new passphrase required (TF_VAR_bootstrap_state_passphrase_next)" >&2
+  exit 1
+fi
 
 if [ ! -f "${dir}/terraform.tfstate" ]; then
   echo "No state at ${dir}/terraform.tfstate; init and apply before rotating." >&2
