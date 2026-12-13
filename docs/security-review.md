@@ -93,7 +93,7 @@
 |-------|--------|--------|----------|
 | ASVS V2 deploy enforcement | Pass | `functions/` included in rsync; smoke expects 401/200 | [`.github/workflows/ci.yml`](https://github.com/gk-queer-global/queerglobal.com/blob/cursor/fix-pages-deploy-workflow-d902/.github/workflows/ci.yml) |
 | CICD-SEC-05 Insufficient PBAC | Pass | No `project create`; `ensure-pages-project.sh` read-only verify | `scripts/ensure-pages-project.sh` |
-| GHA secrets in logs | Pass | Smoke uses `-u` via env; script does not echo secrets | `scripts/smoke-basic-auth.sh` |
+| GHA secrets in logs | Pass | Script does not echo secrets. Since GKT-1658 the login reaches curl through a mode-600 config file (`curl -K`, deleted on exit), not `-u` on the command line, so it is not visible in process listings | `scripts/smoke-basic-auth.sh`, `scripts/curl-auth-config.sh`, `scripts/tests/test_smoke_basic_auth.py` |
 | Workflow injection | Pass | Project name from fixed env `PAGES_PROJECT`, not `github.event` input | workflow `env` |
 | Third-party actions | Pass | `actions/checkout@v4`, `wrangler-action@v3` pinned major | workflow |
 
