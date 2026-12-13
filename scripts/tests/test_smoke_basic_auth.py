@@ -1,6 +1,8 @@
 """Integration tests: run smoke-basic-auth.sh against a fake gated site."""
 import os
 import secrets
+import select
+import time
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,27 @@ REAL_CURL = shutil.which("curl")
 CURL_SHIM = os.path.join(HERE, "curl_recording_shim.sh")
 
 
+def wait_for_port(case, fake, timeout=10):
+    case.addCleanup(fake.wait, timeout=5)
+    case.addCleanup(fake.kill)
+    case.addCleanup(fake.stdout.close)
+    deadline = time.monotonic() + timeout
+    data = b""
+    while len(data) <= 5:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fake.stdout], [], [], left)[0]:
+            case.fail("Fake site timed out before reporting its port")
+        byte = os.read(fake.stdout.fileno(), 1)
+        if not byte:
+            case.fail("Fake site exited before reporting its port")
+        if byte == b"\n":
+            if data.isdigit() and 0 < int(data) <= 65535:
+                return str(int(data))
+            break
+        data += byte
+    case.fail("Invalid fake site port")
+
+
 class SmokeBasicAuthTest(unittest.TestCase):
     def run_script(self, user, password):
         fake = subprocess.Popen(
@@ -24,10 +47,7 @@ class SmokeBasicAuthTest(unittest.TestCase):
             text=True,
             env=dict(os.environ, TEST_USER=user, TEST_PASS=password),
         )
-        port = fake.stdout.readline().strip()
-        fake.stdout.close()
-        self.addCleanup(fake.wait)
-        self.addCleanup(fake.kill)
+        port = wait_for_port(self, fake)
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(BASIC_AUTH_USER=user, BASIC_AUTH_PASS=password, SMOKE_PATHS="/ /about/")
         proc = subprocess.run(
@@ -50,10 +70,7 @@ class SmokeBasicAuthTest(unittest.TestCase):
             text=True,
             env=dict(os.environ, TEST_USER="u", TEST_PASS="good"),
         )
-        port = fake.stdout.readline().strip()
-        fake.stdout.close()
-        self.addCleanup(fake.wait)
-        self.addCleanup(fake.kill)
+        port = wait_for_port(self, fake)
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(BASIC_AUTH_USER="u", BASIC_AUTH_PASS="bad", SMOKE_PATHS="/")
         proc = subprocess.run(
@@ -86,10 +103,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
             text=True,
             env=dict(os.environ, TEST_USER=site_user, TEST_PASS=site_pass),
         )
-        port = fake.stdout.readline().strip()
-        fake.stdout.close()
-        self.addCleanup(fake.wait)
-        self.addCleanup(fake.kill)
+        port = wait_for_port(self, fake)
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(
             BASIC_AUTH_USER=user,
