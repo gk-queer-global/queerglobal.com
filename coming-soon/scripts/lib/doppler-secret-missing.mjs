@@ -11,14 +11,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * @param {string} name
- * @returns {string}
- */
-function escapeRegExp(name) {
-  return name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
  * @param {string} stderr
  * @param {number} exitCode
  * @param {string} secretName
@@ -28,8 +20,11 @@ export function dopplerSecretGetMeansMissing(stderr, exitCode, secretName) {
   if (exitCode === 0 || !secretName) {
     return false;
   }
-  const pattern = new RegExp(`Could not find requested secret: ${escapeRegExp(secretName)}\\s*$`, "m");
-  return pattern.test(stderr);
+  // Plain string match per line, so no regular expression is built from input.
+  const needle = `Could not find requested secret: ${secretName}`;
+  return String(stderr)
+    .split(/\r?\n/)
+    .some((line) => line.trimEnd().endsWith(needle));
 }
 
 /**

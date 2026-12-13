@@ -22,6 +22,19 @@ describe("dopplerSecretGetMeansMissing", () => {
     });
   }
 
+  it("matches names with regular expression characters literally", () => {
+    assert.equal(dopplerSecretGetMeansMissing("Doppler Error: Could not find requested secret: A.B\n", 1, "A.B"), true);
+    assert.equal(dopplerSecretGetMeansMissing("Doppler Error: Could not find requested secret: AXB\n", 1, "A.B"), false);
+  });
+
+  it("does not treat a shorter name ending the same way as missing", () => {
+    assert.equal(dopplerSecretGetMeansMissing(`Doppler Error: Could not find requested secret: MY_${NAME}`, 1, NAME), false);
+  });
+
+  it("finds the message on any line, with trailing spaces or CRLF", () => {
+    assert.equal(dopplerSecretGetMeansMissing(`first line\r\nDoppler Error: Could not find requested secret: ${NAME}  \r\nlast`, 1, NAME), true);
+  });
+
   it("never treats a successful get as missing", () => {
     assert.equal(dopplerSecretGetMeansMissing(`Could not find requested secret: ${NAME}`, 0, NAME), false);
   });
