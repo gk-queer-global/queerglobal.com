@@ -1,6 +1,10 @@
 // Staging password gate for every page on this Pages project (production and preview hosts).
 // Credentials come from the Pages secrets BASIC_AUTH_USER and BASIC_AUTH_PASS.
 // If either secret is missing the site stays closed rather than going public.
+// Repeated failed logins from one client get 429 before the password is checked
+// (functions/_lib/login-throttle.js, GKT-2204).
+
+import { clientKey, loginThrottleFor, tooManyLoginAttempts } from "./_lib/login-throttle.js";
 
 const REALM = "QueerGlobal staging";
 
@@ -42,11 +46,46 @@ export function isAuthorized(header, user, pass) {
   return okUser && okPass;
 }
 
+/**
+ * The login check with a limit on failed attempts. Returns a response to send
+ * instead of the page, or null when the request may go through. A locked-out
+ * client gets 429 before its credentials are checked, so a right guess during
+ * the lockout doesn't get in. Only requests that sent an Authorization header
+ * count as failures, so a browser's first request (which brings up the login
+ * prompt) doesn't.
+ * @param {Request} request
+ * @param {Record<string, any>} env
+ * @param {{ caches?: { default?: Cache } }} [globals]
+ * @returns {Promise<Response|null>}
+ */
+export async function gate(request, env, globals = globalThis) {
+  const header = request.headers.get("Authorization");
+  const ok = () => isAuthorized(header, env.BASIC_AUTH_USER, env.BASIC_AUTH_PASS);
+  try {
+    const throttle = loginThrottleFor(env, globals);
+    if (!throttle) return ok() ? null : unauthorized();
+    const client = await clientKey(request);
+    const state = await throttle.check(client);
+    if (state.blocked) return tooManyLoginAttempts(state.retryAfterSeconds);
+    if (ok()) return null;
+    if (header) {
+      const after = await throttle.recordFailure(client);
+      if (after.blocked) return tooManyLoginAttempts(after.retryAfterSeconds);
+    }
+    return unauthorized();
+  } catch {
+    // Never let a counter failure open the site or reveal storage details.
+    return new Response("Sign-in temporarily unavailable", {
+      status: 503,
+      headers: { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" },
+    });
+  }
+}
+
 export async function onRequest(context) {
   const { request, env, next } = context;
-  if (!isAuthorized(request.headers.get("Authorization"), env.BASIC_AUTH_USER, env.BASIC_AUTH_PASS)) {
-    return unauthorized();
-  }
+  const denied = await gate(request, env);
+  if (denied) return denied;
   const res = await next();
   const out = new Response(res.body, res);
   out.headers.set("X-Robots-Tag", "noindex, nofollow");

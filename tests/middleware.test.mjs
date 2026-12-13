@@ -1,6 +1,7 @@
 // Run with: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { memoryCounterStore } from "../functions/_lib/login-throttle.js";
 import { isAuthorized, onRequest } from "../functions/_middleware.js";
 
 const hdr = (u, p) => "Basic " + btoa(`${u}:${p}`);
@@ -23,7 +24,8 @@ test("accepts the right credentials, including a colon in the password", () => {
 });
 
 test("onRequest returns 401 without auth and passes through with it", async () => {
-  const env = { BASIC_AUTH_USER: "a", BASIC_AUTH_PASS: "b" };
+  // The login limit is on by default; Node has no Cache API, so give it a store.
+  const env = { BASIC_AUTH_USER: "a", BASIC_AUTH_PASS: "b", LOGIN_THROTTLE_KV: memoryCounterStore() };
   const next = async () => new Response("ok", { status: 200 });
   const denied = await onRequest({ request: new Request("https://x.test/"), env, next });
   assert.equal(denied.status, 401);
