@@ -2,7 +2,6 @@
 import os
 import secrets
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -13,24 +12,8 @@ SCRIPT = os.path.join(HERE, "..", "smoke-basic-auth.sh")
 FAKE = os.path.join(HERE, "fake_basic_auth_site.py")
 REAL_CURL = shutil.which("curl")
 
-# A curl stand-in that records every argument list and, for -K, the config
-# file's mode, then runs the real curl. Lets the tests see exactly what a
-# process listing on the runner would have shown.
-CURL_SHIM = """#!/usr/bin/env bash
-{
-  printf 'ARGV'
-  for a in "$@"; do printf '\\x1f%s' "$a"; done
-  printf '\\n'
-  prev=
-  for a in "$@"; do
-    if [ "$prev" = "-K" ]; then
-      printf 'CONFIG\\x1f%s\\x1f%s\\n' "$a" "$(stat -c %a "$a")"
-    fi
-    prev=$a
-  done
-} >>"$CURL_SHIM_LOG"
-exec "$REAL_CURL" "$@"
-"""
+# Test-only curl stand-in that records argument lists (see the file header).
+CURL_SHIM = os.path.join(HERE, "curl_recording_shim.sh")
 
 
 class SmokeBasicAuthTest(unittest.TestCase):
@@ -91,10 +74,7 @@ class SmokeBasicAuthSecretHandlingTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = os.path.join(self.tmp, "bin")
         os.mkdir(self.bin)
-        shim = os.path.join(self.bin, "curl")
-        with open(shim, "w", encoding="utf-8") as fh:
-            fh.write(CURL_SHIM)
-        os.chmod(shim, 0o700)
+        os.symlink(CURL_SHIM, os.path.join(self.bin, "curl"))
         self.log = os.path.join(self.tmp, "curl.log")
         self.cfgdir = os.path.join(self.tmp, "cfg")
         os.mkdir(self.cfgdir)
