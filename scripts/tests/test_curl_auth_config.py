@@ -44,6 +44,22 @@ class EscapeTest(unittest.TestCase):
 
 
 class CreateTest(unittest.TestCase):
+    def test_exported_names_do_not_forward_credentials(self):
+        proc = bash(
+            """
+            export user=outside pass=outside
+            mktemp() {
+                python3 -c 'import os, sys; sys.exit(any(os.getenv(k) == "fixture" for k in ("user", "pass")))' || return 1
+                command mktemp "$@"
+            }
+            file=$(curl_auth_config_create fixture fixture)
+            curl_auth_config_remove "$file"
+            """,
+            tmpdir=self.tmp,
+        )
+        self.assertEqual(proc.returncode, 0)
+
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", self.tmp]))

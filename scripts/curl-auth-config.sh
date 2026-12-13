@@ -4,7 +4,7 @@
 # same runner could read them). Source this file; it defines functions only.
 #
 #   source scripts/curl-auth-config.sh
-#   config=$(curl_auth_config_create "$user" "$pass") || exit 64
+#   config=$(curl_auth_config_create "$1" "$pass") || exit 64
 #   trap 'curl_auth_config_remove "$config"' EXIT
 #   curl -K "$config" https://example.test/
 #
@@ -30,14 +30,14 @@ curl_auth_config_create() {
     printf '%s\n' "curl_auth_config_create: expected <user> <pass>" >&2
     return 64
   fi
-  local user=$1 pass=$2 nl=$'\n' cr=$'\r'
-  case "$user$pass" in
+  local nl=$'\n' cr=$'\r'
+  case "$1$2" in
     *"$nl"* | *"$cr"*)
       printf '%s\n' "curl_auth_config_create: credentials must not contain line breaks" >&2
       return 64
       ;;
   esac
-  case "$user" in
+  case "$1" in
     *:*)
       printf '%s\n' "curl_auth_config_create: the user name must not contain ':'" >&2
       return 64
@@ -45,10 +45,10 @@ curl_auth_config_create() {
   esac
 
   local file
-  file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/curl-auth.XXXXXX") || return 1
-  chmod 600 "$file" || { rm -f "$file"; return 1; }
-  if ! printf 'user = "%s"\n' "$(curl_auth_config_escape "$user:$pass")" >"$file"; then
-    rm -f "$file"
+  file=$(umask 077 && mktemp -- "${TMPDIR:-/tmp}/curl-auth.XXXXXX") || return 1
+  chmod 600 -- "$file" || { rm -f -- "$file"; return 1; }
+  if ! printf 'user = "%s"\n' "$(curl_auth_config_escape "$1:$2")" >"$file"; then
+    rm -f -- "$file"
     return 1
   fi
   printf '%s\n' "$file"
