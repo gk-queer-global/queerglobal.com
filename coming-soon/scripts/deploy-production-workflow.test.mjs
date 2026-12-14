@@ -312,3 +312,18 @@ describe("deploy-production jobs that verify the environment", () => {
     });
   }
 });
+
+describe("Activism probe baseline in the deploy job (GKT-2188 review)", () => {
+  const yaml = fs.readFileSync(DEPLOY_WORKFLOW_PATH, "utf8");
+
+  it("records the Activism baseline before plan and apply", () => {
+    const baseline = yaml.indexOf("check-activism-unchanged.mjs --baseline .activism-baseline");
+    assert.notEqual(baseline, -1, "baseline step missing");
+    assert.ok(baseline < yaml.indexOf("- name: OpenTofu plan for production"), "baseline must come before the plan");
+    assert.ok(baseline < yaml.indexOf("- name: OpenTofu apply production plan"), "baseline must come before apply");
+  });
+
+  it("the post-deploy recheck compares against that baseline", () => {
+    assert.match(workflowStepRun(yaml, "Wait and recheck production (15 minutes)"), /check-activism-unchanged\.mjs --compare \.activism-baseline /);
+  });
+});

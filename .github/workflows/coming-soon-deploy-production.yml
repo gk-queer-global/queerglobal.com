@@ -126,6 +126,12 @@ jobs:
           doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
             node scripts/capture-worker-version.mjs .previous-worker-version
 
+      # Activism's state before anything changes, so the recheck can tell a regression this
+      # deploy caused (Activism serving the coming-soon page) from Activism failing on its
+      # own. Recording the baseline never fails the job (GKT-2188 review).
+      - name: Capture Activism baseline
+        run: node scripts/check-activism-unchanged.mjs --baseline .activism-baseline https://activism.grandkru.com
+
       - name: OpenTofu plan for production
         id: infra_plan
         env:
@@ -155,7 +161,7 @@ jobs:
           echo "Waiting 15 minutes before post-deploy recheck..."
           sleep 900
           node scripts/check-production-site.mjs https://queerglobal.grandkru.com
-          node scripts/check-activism-unchanged.mjs https://activism.grandkru.com
+          node scripts/check-activism-unchanged.mjs --compare .activism-baseline https://activism.grandkru.com
 
       - name: Roll back Worker on smoke or recheck failure
         if: failure() && steps.apply.outcome == 'success' && (steps.smoke.outcome == 'failure' || steps.recheck.outcome == 'failure')

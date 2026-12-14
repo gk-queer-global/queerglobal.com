@@ -10,7 +10,9 @@
     "test": "node scripts/run-node-tests.mjs",
     "test:e2e": "bash scripts/bootstrap-first-apply-e2e.sh && bash scripts/bootstrap-passphrase-rotation-e2e.sh && bash scripts/first-deploy-cleanup-e2e.sh",
     "terraform:fmt": "tofu fmt -recursive infra/",
-    "terraform:validate": "tofu -chdir=infra init -backend=false && tofu -chdir=infra validate"
+    "terraform:validate": "tofu -chdir=infra init -backend=false && tofu -chdir=infra validate",
+    "stamp:revision": "node scripts/stamp-site-revision.mjs",
+    "check:revision": "node scripts/stamp-site-revision.mjs --check"
   },
   "devDependencies": {
     "wrangler": "^4.34.0"

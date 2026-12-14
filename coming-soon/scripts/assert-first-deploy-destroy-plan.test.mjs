@@ -5,16 +5,30 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { checkFirstDeployDestroyPlan } from "./assert-first-deploy-destroy-plan.mjs";
+import { checkFirstDeployDestroyPlan, expectedIdentityFromEnv } from "./assert-first-deploy-destroy-plan.mjs";
 import { mkdtempTracked } from "./test-helpers/test-temp.mjs";
 
-const del = (address) => ({ address, change: { actions: ["delete"] } });
+const ACCOUNT = "0123456789abcdef0123456789abcdef";
+const EXPECTED = { workerName: "queerglobal-grandkru", hostname: "queerglobal.grandkru.com", accountId: ACCOUNT };
+const BEFORE = {
+  "cloudflare_workers_script.coming_soon": { script_name: "queerglobal-grandkru", account_id: ACCOUNT },
+  "cloudflare_workers_custom_domain.coming_soon": {
+    hostname: "queerglobal.grandkru.com",
+    service: "queerglobal-grandkru",
+    account_id: ACCOUNT,
+  },
+};
+const del = (address, before = BEFORE[address] ?? { script_name: "x" }) => ({
+  address,
+  change: { actions: ["delete"], before },
+});
 
 describe("checkFirstDeployDestroyPlan", () => {
   it("accepts deleting only the Worker and its custom domain", () => {
-    const r = checkFirstDeployDestroyPlan({
-      resource_changes: [del("cloudflare_workers_custom_domain.coming_soon"), del("cloudflare_workers_script.coming_soon")],
-    });
+    const r = checkFirstDeployDestroyPlan(
+      { resource_changes: [del("cloudflare_workers_custom_domain.coming_soon"), del("cloudflare_workers_script.coming_soon")] },
+      EXPECTED,
+    );
     assert.deepEqual(r, {
       ok: true,
       deleted: ["cloudflare_workers_custom_domain.coming_soon", "cloudflare_workers_script.coming_soon"],
@@ -22,7 +36,7 @@ describe("checkFirstDeployDestroyPlan", () => {
   });
 
   it("rejects any other resource", () => {
-    const r = checkFirstDeployDestroyPlan({ resource_changes: [del("cloudflare_dns_record.other")] });
+    const r = checkFirstDeployDestroyPlan({ resource_changes: [del("cloudflare_dns_record.other")] }, EXPECTED);
     assert.equal(r.ok, false);
     assert.match(r.error, /touches cloudflare_dns_record\.other/);
   });
@@ -30,9 +44,67 @@ describe("checkFirstDeployDestroyPlan", () => {
   it("rejects anything but delete on an allowed resource", () => {
     const r = checkFirstDeployDestroyPlan({
       resource_changes: [{ address: "cloudflare_workers_script.coming_soon", change: { actions: ["delete", "create"] } }],
-    });
+    }, EXPECTED);
     assert.equal(r.ok, false);
     assert.match(r.error, /only delete is allowed/);
+  });
+});
+
+describe("checkFirstDeployDestroyPlan identity (GKT-2188 review)", () => {
+  /** @param {string} address @param {Record<string, unknown> | null} before */
+  const only = (address, before) => checkFirstDeployDestroyPlan({ resource_changes: [del(address, before)] }, EXPECTED);
+
+  it("rejects a Worker delete with no prior state to identify it", () => {
+    const r = only("cloudflare_workers_script.coming_soon", null);
+    assert.equal(r.ok, false);
+    assert.match(r.error, /no prior state/);
+  });
+
+  it("rejects deleting a Worker with another script name", () => {
+    const r = only("cloudflare_workers_script.coming_soon", { script_name: "activism-grandkru-hub", account_id: ACCOUNT });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /script_name "activism-grandkru-hub", expected "queerglobal-grandkru"/);
+  });
+
+  it("rejects deleting a Worker in another account", () => {
+    const r = only("cloudflare_workers_script.coming_soon", { script_name: "queerglobal-grandkru", account_id: "f".repeat(32) });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /account_id/);
+  });
+
+  it("rejects deleting a custom domain for another hostname", () => {
+    const r = only("cloudflare_workers_custom_domain.coming_soon", {
+      ...BEFORE["cloudflare_workers_custom_domain.coming_soon"],
+      hostname: "activism.grandkru.com",
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /hostname "activism.grandkru.com"/);
+  });
+
+  it("rejects deleting a custom domain that serves another Worker", () => {
+    const r = only("cloudflare_workers_custom_domain.coming_soon", {
+      ...BEFORE["cloudflare_workers_custom_domain.coming_soon"],
+      service: "activism-grandkru-hub",
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /service "activism-grandkru-hub"/);
+  });
+
+  it("skips the account check only when no account is expected", () => {
+    const r = checkFirstDeployDestroyPlan(
+      { resource_changes: [del("cloudflare_workers_script.coming_soon", { script_name: "queerglobal-grandkru" })] },
+      { workerName: "queerglobal-grandkru", hostname: "queerglobal.grandkru.com" },
+    );
+    assert.equal(r.ok, true);
+  });
+
+  it("reads the expected identity from the environment", () => {
+    assert.deepEqual(expectedIdentityFromEnv({ CLOUDFLARE_ACCOUNT_ID: ACCOUNT }), EXPECTED);
+    assert.deepEqual(expectedIdentityFromEnv({ WORKER_NAME: "w", WORKER_HOSTNAME: "h.example" }), {
+      workerName: "w",
+      hostname: "h.example",
+      accountId: undefined,
+    });
   });
 });
 
@@ -77,6 +149,16 @@ describe("run-infra-first-deploy-cleanup.sh gate", () => {
     assert.equal(r.status, 1);
     assert.match(r.stderr, /first_deploy_destroy_plan_rejected/);
     assert.match(calls, /plan -destroy/);
+    assert.doesNotMatch(calls, / apply /);
+  });
+
+  it("does not apply a destroy plan whose Worker is another script", () => {
+    const { r, calls } = runCleanup(
+      "__NO_PREVIOUS_WORKER__",
+      '{"address":"cloudflare_workers_script.coming_soon","change":{"actions":["delete"],"before":{"script_name":"activism-grandkru-hub","account_id":"0123456789abcdef0123456789abcdef"}}}',
+    );
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /first_deploy_destroy_plan_rejected/);
     assert.doesNotMatch(calls, / apply /);
   });
 

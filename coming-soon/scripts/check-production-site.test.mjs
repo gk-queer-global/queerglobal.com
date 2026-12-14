@@ -8,6 +8,7 @@ import {
   checkComingSoonProductionWithRetries,
   htmlContainsTitle,
   parseRetryConfigFromEnv,
+  runComingSoonCheck,
 } from "./check-production-site.mjs";
 
 describe("htmlContainsTitle", () => {
@@ -121,5 +122,90 @@ describe("checkComingSoonProductionWithRetries", () => {
 
     assert.equal(result.ok, false);
     assert.ok(logEntries.some((e) => e.event === "production_smoke_check_exhausted"));
+  });
+});
+
+describe("checkComingSoonProduction host, redirect and revision (GKT-2188 review)", () => {
+  const URL_ = "https://queerglobal.grandkru.com";
+  const page = (revision) =>
+    `<html><head><title>${EXPECTED_COMING_SOON_TITLE}</title><meta name="qg-revision" content="${revision}"></head></html>`;
+  /** @param {Partial<{ status: number, url: string, body: string, location: string }>} r */
+  const fake = (r) => async (_url, init) => {
+    assert.equal(init.redirect, "manual", "the check must not follow redirects");
+    return {
+      status: r.status ?? 200,
+      url: r.url ?? URL_ + "/",
+      headers: new Headers(r.location ? { location: r.location } : {}),
+      text: async () => r.body ?? page("aaaaaaaaaaaaaaaa"),
+    };
+  };
+
+  it("passes with the expected host, title and revision", async () => {
+    const r = await checkComingSoonProduction(URL_, { expectedRevision: "aaaaaaaaaaaaaaaa", fetchImpl: fake({}) });
+    assert.deepEqual(r, { ok: true, status: 200, titleFound: true, revision: "aaaaaaaaaaaaaaaa" });
+  });
+
+  it("fails on an older release with the same title", async () => {
+    const r = await checkComingSoonProduction(URL_, {
+      expectedRevision: "aaaaaaaaaaaaaaaa",
+      fetchImpl: fake({ body: page("bbbbbbbbbbbbbbbb") }),
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /revision is bbbbbbbbbbbbbbbb, expected aaaaaaaaaaaaaaaa/);
+  });
+
+  it("fails when the page has no revision tag", async () => {
+    const r = await checkComingSoonProduction(URL_, {
+      expectedRevision: "aaaaaaaaaaaaaaaa",
+      fetchImpl: fake({ body: `<title>${EXPECTED_COMING_SOON_TITLE}</title>` }),
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /revision is missing/);
+  });
+
+  it("fails on a redirect and names only the target host", async () => {
+    const r = await checkComingSoonProduction(URL_, {
+      fetchImpl: fake({ status: 301, location: "https://elsewhere.example/landing?token=secret" }),
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /301 redirect to elsewhere\.example\.$/);
+    assert.doesNotMatch(r.error, /token/);
+  });
+
+  it("fails when the response came from another host", async () => {
+    const r = await checkComingSoonProduction(URL_, { fetchImpl: fake({ url: "https://other.example/" }) });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /came from other\.example, expected queerglobal\.grandkru\.com/);
+  });
+
+  it("does not accept the title text elsewhere in the body", async () => {
+    assert.equal(htmlContainsTitle(`<title>Other</title><p>${EXPECTED_COMING_SOON_TITLE}</p>`), false);
+    assert.equal(htmlContainsTitle(`<title>${EXPECTED_COMING_SOON_TITLE} (archived)</title>`), false);
+  });
+
+  it("never puts the response body in a failure", async () => {
+    const r = await checkComingSoonProduction(URL_, { fetchImpl: fake({ status: 500, body: "SECRET-BODY-TEXT" }) });
+    assert.equal(r.ok, false);
+    assert.doesNotMatch(JSON.stringify(r), /SECRET-BODY-TEXT/);
+  });
+
+  it("the CLI expects the revision of the checked-out public/ and logs no body", async () => {
+    const lines = [];
+    const orig = { log: console.log, error: console.error };
+    console.log = (m) => lines.push(String(m));
+    console.error = (m) => lines.push(String(m));
+    try {
+      const code = await runComingSoonCheck([URL_], {
+        expectedRevision: "aaaaaaaaaaaaaaaa",
+        maxTotalMs: 0,
+        logFn: () => {},
+        fetchImpl: fake({ body: page("bbbbbbbbbbbbbbbb") + "SECRET-BODY-TEXT" }),
+      });
+      assert.equal(code, 1);
+    } finally {
+      Object.assign(console, orig);
+    }
+    assert.doesNotMatch(lines.join("\n"), /SECRET-BODY-TEXT/);
+    assert.match(lines.join("\n"), /expected aaaaaaaaaaaaaaaa/);
   });
 });

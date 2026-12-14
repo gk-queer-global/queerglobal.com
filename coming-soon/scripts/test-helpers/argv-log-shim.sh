@@ -46,7 +46,7 @@ case "$name" in
   tofu)
     case " $* " in
       *" show -json "*)
-        printf '%s\n' '{"resource_changes":[{"address":"cloudflare_workers_custom_domain.coming_soon","change":{"actions":["delete"]}},{"address":"cloudflare_workers_script.coming_soon","change":{"actions":["delete"]}}]}'
+        printf '%s\n' '{"resource_changes":[{"address":"cloudflare_workers_custom_domain.coming_soon","change":{"actions":["delete"],"before":{"hostname":"queerglobal.grandkru.com","service":"queerglobal-grandkru","account_id":"0123456789abcdef0123456789abcdef"}}},{"address":"cloudflare_workers_script.coming_soon","change":{"actions":["delete"],"before":{"script_name":"queerglobal-grandkru","account_id":"0123456789abcdef0123456789abcdef"}}}]}'
         ;;
       *" plan "*)
         for arg in "$@"; do
