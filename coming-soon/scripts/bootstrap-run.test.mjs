@@ -139,16 +139,19 @@ esac`,
 const writes = (calls) => calls.filter((c) => c[0] === "secrets" && c[1] !== "get").map((c) => `${c[1]} ${c[2]}`);
 
 describe("bootstrap-passphrase-rotate-run.sh (real script, stand-in doppler and tofu)", () => {
-  it("rotates and promotes from the Doppler copy after the backup, with tracing on and nothing printed", () => {
+  it("rotates, keeps the previous pair, and promotes from the Doppler copy after the backup, with tracing on and nothing printed", () => {
     const r = runRotateRun({ BOOTSTRAP_STATE_PASSPHRASE: OLD_PASS, BOOTSTRAP_STATE_PASSPHRASE_NEXT: NEW_PASS }, { xtrace: true });
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.tofuCalls.some((c) => /apply/.test(c)), "rotation never re-encrypted the state");
     assert.deepEqual(writes(r.doppler.calls()), [
+      "set BOOTSTRAP_STATE_ENCRYPTED_PREVIOUS",
+      "set BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS",
       "set BOOTSTRAP_STATE_ENCRYPTED",
       "set BOOTSTRAP_STATE_PASSPHRASE",
       "delete BOOTSTRAP_STATE_PASSPHRASE_NEXT",
     ]);
     assert.equal(r.doppler.read("BOOTSTRAP_STATE_PASSPHRASE"), NEW_PASS);
+    assert.equal(r.doppler.read("BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS"), OLD_PASS);
     assert.equal(r.doppler.read("BOOTSTRAP_STATE_PASSPHRASE_NEXT"), undefined);
     assert.equal(r.doppler.read("BOOTSTRAP_STATE_ENCRYPTED"), '{"encrypted":"stand-in"}');
     const visible = `${r.stdout}${r.stderr}${JSON.stringify(r.doppler.calls())}${r.tofuCalls.join("\n")}`;
