@@ -32,7 +32,8 @@ export TF_STATE_ENDPOINT=https://0123456789abcdef0123456789abcdef.r2.cloudflares
 export AWS_ACCESS_KEY_ID=mock_key
 export AWS_SECRET_ACCESS_KEY=mock_secret
 
-allowed='{"address":"cloudflare_workers_custom_domain.coming_soon","change":{"actions":["delete"]}},{"address":"cloudflare_workers_script.coming_soon","change":{"actions":["delete"]}}'
+acct="$CLOUDFLARE_ACCOUNT_ID"
+allowed='{"address":"cloudflare_workers_custom_domain.coming_soon","change":{"actions":["delete"],"before":{"hostname":"queerglobal.grandkru.com","service":"queerglobal-grandkru","account_id":"'"$acct"'"}}},{"address":"cloudflare_workers_script.coming_soon","change":{"actions":["delete"],"before":{"script_name":"queerglobal-grandkru","account_id":"'"$acct"'"}}}'
 first="$work/first-deploy"
 echo "__NO_PREVIOUS_WORKER__" >"$first"
 
@@ -66,4 +67,16 @@ if grep -q ' apply ' "$log"; then
   exit 1
 fi
 
-echo "OK first-deploy cleanup e2e (gated destroy plan and apply, refuses existing deployments and unexpected plans)."
+# Right address, wrong identity: a plan that would delete another Worker stops before apply.
+: >"$log"
+wrong='{"address":"cloudflare_workers_script.coming_soon","change":{"actions":["delete"],"before":{"script_name":"activism-grandkru-hub","account_id":"'"$acct"'"}}}'
+if TOFU_PLAN_CHANGES="$wrong" bash "$root/scripts/run-infra-first-deploy-cleanup.sh" "$first" 2>/dev/null; then
+  echo "cleanup applied a plan that deletes another Worker" >&2
+  exit 1
+fi
+if grep -q ' apply ' "$log"; then
+  echo "apply ran after the identity check failed" >&2
+  exit 1
+fi
+
+echo "OK first-deploy cleanup e2e (gated destroy plan and apply, refuses existing deployments, unexpected plans and wrong identities)."
