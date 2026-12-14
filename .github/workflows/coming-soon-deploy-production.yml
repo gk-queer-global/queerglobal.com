@@ -363,7 +363,8 @@ jobs:
               ;;
           esac
 
-  # Skips the push test job: release tags are created only after deploy smoke and recheck passed.
+  # A release tag only proves its commit is on main, not that the release ever passed, so
+  # this job runs the release commit's own tests before plan (GKT-2188 review).
   redeploy_release_tag:
     needs: dispatch_mode
     if: github.event_name == 'workflow_dispatch' && needs.dispatch_mode.outputs.mode == 'release_tag'
@@ -428,6 +429,21 @@ jobs:
         with:
           tofu_version: 1.13.1
           checksums: 8ccbc6f8ee21d2827715f3c6e08a9b3e0209b1e62057c05067ef117e047c1a80
+
+      - name: Run the release's tests
+        run: npm test
+
+      # Mock-only plans; the .terraform folders are removed so the real backend init
+      # in the plan step starts clean.
+      - name: Run the release's OpenTofu mock tests
+        env:
+          TF_VAR_bootstrap_state_passphrase: mock-bootstrap-passphrase-for-ci
+        run: |
+          tofu -chdir=infra init -backend=false
+          tofu -chdir=infra test
+          tofu -chdir=infra/bootstrap init -backend=false
+          tofu -chdir=infra/bootstrap test
+          rm -rf infra/.terraform infra/bootstrap/.terraform
 
       - name: Install Doppler CLI
         uses: DopplerHQ/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3

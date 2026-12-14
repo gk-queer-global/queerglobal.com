@@ -230,8 +230,19 @@ describe("deploy-production manual jobs and gating", () => {
     });
   });
 
-  it("documents why redeploy_release_tag skips the push test job", () => {
-    assert.match(yaml, /Skips the push test job: release tags are created only after deploy smoke and recheck passed/);
+  it("runs the release commit's own tests after checking it out and before plan", () => {
+    const redeploy = extractJobBlock(yaml, "redeploy_release_tag");
+    const installIdx = stepIndex(redeploy, "Install dependencies for the verified release");
+    const testIdx = stepIndex(redeploy, "Run the release's tests");
+    const tofuIdx = stepIndex(redeploy, "Run the release's OpenTofu mock tests");
+    const planIdx = stepIndex(redeploy, "OpenTofu plan from release tag");
+    assert.ok(installIdx >= 0 && installIdx < testIdx && testIdx < tofuIdx && tofuIdx < planIdx, "tests run on the release checkout, before plan");
+    assert.equal(workflowStepRun(yaml, "Run the release's tests"), "npm test");
+    const tofu = workflowStepRun(yaml, "Run the release's OpenTofu mock tests");
+    assert.match(tofu, /tofu -chdir=infra test/);
+    assert.match(tofu, /tofu -chdir=infra\/bootstrap test/);
+    assert.match(tofu, /rm -rf infra\/\.terraform infra\/bootstrap\/\.terraform/);
+    assert.doesNotMatch(yaml, /Skips the push test job/);
   });
 
   it("verifies the release tag commit is on main before checking the tag out", () => {

@@ -106,7 +106,7 @@ Do not attach `queerglobal.com` from this stack.
 In GitHub Actions, run **Deploy production** via **Run workflow** and approve the **production** environment for the rollback or redeploy job:
 
 - `rollback_version_id`: Cloudflare Workers version UUID (fast Worker rollback). Runs `npm test` in a dedicated job first, then rollback after approval.
-- `rollback_release_tag`: Git tag from a prior deploy (OpenTofu redeploy). Skips the push **test** job because release tags are created only after deploy smoke and recheck passed for that tag; the workflow comment documents this. Plan/apply still use the CI plan stamp, and smoke/recheck run after redeploy.
+- `rollback_release_tag`: Git tag from a prior deploy (OpenTofu redeploy). A release tag only proves its commit is on `main`, not that the release passed, so the job runs the release commit's own `npm test` and OpenTofu mock tests before plan. Plan/apply still use the CI plan stamp, and smoke/recheck run after redeploy.
 
 Both paths record the Worker version that is live before they start and check the site afterwards. If the operation or the check fails, the job puts the recorded version back and reads the deployments to confirm it (`scripts/apply-failure-recovery.mjs`), then still fails:
 
