@@ -71,7 +71,7 @@ jobs:
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Stage site (static assets + Pages Functions middleware)
-        run: rsync -a --exclude='.*' --exclude=scripts --exclude=tests --exclude=package.json ./ "$RUNNER_TEMP/site/"
+        run: rsync -a --exclude='.*' --exclude=scripts --exclude=tests --exclude=migrations --exclude=package.json ./ "$RUNNER_TEMP/site/"
       - name: Require Pages project (do not create)
         run: bash scripts/ensure-pages-project.sh "$PAGES_PROJECT"
       - id: wrangler

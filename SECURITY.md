@@ -12,7 +12,9 @@ Settings (Pages environment variables, all optional):
 
 - `LOGIN_THROTTLE=off` turns the limit off. It is on by default.
 - `LOGIN_MAX_FAILURES` (default 10) and `LOGIN_WINDOW_SECONDS` (default 600, at least 60).
-- A KV namespace bound as `LOGIN_THROTTLE_KV` makes the count global. Without it the count lives in the Cache API, which counts per Cloudflare data center.
+Counting needs a D1 database bound to the Pages project as `LOGIN_THROTTLE_DB` (both the production and preview environments, since this gate guards both hosts). Each failure is one SQLite upsert that adds one and returns the new count, so simultaneous failures can't overwrite each other. D1 runs every write on one primary database, so every Cloudflare location sees the same count. The middleware creates the `login_failures` table on first use; `migrations/0001_login_failures.sql` holds the same schema. Without the binding, and with the limit on, the gate answers 503 rather than opening the site, so bind the database before deploying this change.
+
+The Cache API and KV were tried first and removed: a Cache API miss reads as zero, so an evicted entry could end a lockout early, and KV is eventually consistent and allows one write per key per second. Neither can add atomically.
 
 If counter storage fails, the gate answers 503 and never opens the site.
 

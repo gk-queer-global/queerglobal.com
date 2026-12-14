@@ -55,14 +55,13 @@ export function isAuthorized(header, user, pass) {
  * prompt) doesn't.
  * @param {Request} request
  * @param {Record<string, any>} env
- * @param {{ caches?: { default?: Cache } }} [globals]
  * @returns {Promise<Response|null>}
  */
-export async function gate(request, env, globals = globalThis) {
+export async function gate(request, env) {
   const header = request.headers.get("Authorization");
   const ok = () => isAuthorized(header, env.BASIC_AUTH_USER, env.BASIC_AUTH_PASS);
   try {
-    const throttle = loginThrottleFor(env, globals);
+    const throttle = loginThrottleFor(env);
     if (!throttle) return ok() ? null : unauthorized();
     const client = await clientKey(request);
     const state = await throttle.check(client);
