@@ -131,7 +131,82 @@ describe("deploy-production manual jobs and gating", () => {
 
   it("runs tests before manual Worker rollback", () => {
     const rollback = extractJobBlock(yaml, "rollback");
-    assert.match(rollback, /needs: test_on_worker_rollback/);
+    assert.match(rollback, /needs: \[dispatch_mode, test_on_worker_rollback\]/);
+  });
+
+  it("gates both recovery jobs on the single dispatch mode, not on the raw inputs", () => {
+    for (const jobId of ["test_on_worker_rollback", "rollback", "redeploy_release_tag"]) {
+      const job = extractJobBlock(yaml, jobId);
+      assert.match(job, /needs: (?:dispatch_mode|\[dispatch_mode, )/, `${jobId} needs dispatch_mode`);
+      assert.match(job, /needs\.dispatch_mode\.outputs\.mode == '/, `${jobId} reads the mode`);
+      assert.doesNotMatch(job.split("steps:")[0], /inputs\.rollback_/, `${jobId} if: must not read raw inputs`);
+    }
+    assert.match(extractJobBlock(yaml, "rollback"), /mode == 'worker_rollback'/);
+    assert.match(extractJobBlock(yaml, "test_on_worker_rollback"), /mode == 'worker_rollback'/);
+    assert.match(extractJobBlock(yaml, "redeploy_release_tag"), /mode == 'release_tag'/);
+  });
+
+  it("gives the dispatch_mode job no token permissions, no checkout and no secrets", () => {
+    const job = extractJobBlock(yaml, "dispatch_mode");
+    assert.match(job, /permissions: \{\}/);
+    assert.doesNotMatch(job, /actions\/checkout|secrets\./);
+  });
+
+  describe("dispatch_mode step", () => {
+    const body = workflowStepRun(yaml, "Choose exactly one recovery path");
+
+    /**
+     * @param {string} versionId
+     * @param {string} releaseTag
+     * @returns {{ status: number | null, stderr: string, output: string }}
+     */
+    function runMode(versionId, releaseTag) {
+      const dir = mkdtempTracked("dispatch-mode-");
+      const outputFile = path.join(dir, "github_output");
+      fs.writeFileSync(outputFile, "");
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", body], {
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_OUTPUT: outputFile,
+          ROLLBACK_VERSION_ID: versionId,
+          ROLLBACK_RELEASE_TAG: releaseTag,
+        },
+        encoding: "utf8",
+      });
+      return { status: r.status, stderr: r.stderr, output: fs.readFileSync(outputFile, "utf8") };
+    }
+
+    it("refuses both inputs together and sets no mode, so neither recovery job runs", () => {
+      const r = runMode("0f2b5c1e-0000-4000-8000-000000000000", "release/2026-12-14-abcdef0");
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /not both/);
+      assert.equal(r.output, "");
+    });
+
+    it("refuses a dispatch with neither input", () => {
+      const r = runMode("", "");
+      assert.equal(r.status, 1);
+      assert.equal(r.output, "");
+    });
+
+    it("chooses the Worker rollback for a version id alone", () => {
+      const r = runMode("0f2b5c1e-0000-4000-8000-000000000000", "");
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.output, "mode=worker_rollback\n");
+    });
+
+    it("chooses the release-tag redeploy for a tag alone", () => {
+      const r = runMode("", "release/2026-12-14-abcdef0");
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.output, "mode=release_tag\n");
+    });
+
+    it("treats input text as data, never as shell", () => {
+      const marker = path.join(mkdtempTracked("dispatch-mode-inject-"), "pwned");
+      const r = runMode(`$(touch ${marker})`, "");
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(fs.existsSync(marker), false);
+    });
   });
 
   it("documents why redeploy_release_tag skips the push test job", () => {

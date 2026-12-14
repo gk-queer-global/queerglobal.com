@@ -195,8 +195,41 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/push-release-tag.sh
 
+  # A manual run must ask for exactly one recovery path. Both rollback jobs below
+  # depend on this job's output, so a dispatch with both inputs (or neither) stops
+  # here before either job can touch production (GKT-2188 review).
+  dispatch_mode:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions: {}
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      - name: Choose exactly one recovery path
+        id: mode
+        env:
+          ROLLBACK_VERSION_ID: ${{ inputs.rollback_version_id }}
+          ROLLBACK_RELEASE_TAG: ${{ inputs.rollback_release_tag }}
+        run: |
+          if [ -n "$ROLLBACK_VERSION_ID" ] && [ -n "$ROLLBACK_RELEASE_TAG" ]; then
+            echo "Give rollback_version_id or rollback_release_tag, not both; nothing was run." >&2
+            exit 1
+          fi
+          if [ -n "$ROLLBACK_VERSION_ID" ]; then
+            echo "mode=worker_rollback" >> "$GITHUB_OUTPUT"
+          elif [ -n "$ROLLBACK_RELEASE_TAG" ]; then
+            echo "mode=release_tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "Give rollback_version_id or rollback_release_tag; nothing was run." >&2
+            exit 1
+          fi
+
   test_on_worker_rollback:
-    if: github.event_name == 'workflow_dispatch' && inputs.rollback_version_id != ''
+    needs: dispatch_mode
+    if: github.event_name == 'workflow_dispatch' && needs.dispatch_mode.outputs.mode == 'worker_rollback'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -218,8 +251,8 @@ jobs:
         run: npm test
 
   rollback:
-    if: github.event_name == 'workflow_dispatch' && inputs.rollback_version_id != ''
-    needs: test_on_worker_rollback
+    if: github.event_name == 'workflow_dispatch' && needs.dispatch_mode.outputs.mode == 'worker_rollback'
+    needs: [dispatch_mode, test_on_worker_rollback]
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -259,7 +292,8 @@ jobs:
 
   # Skips the push test job: release tags are created only after deploy smoke and recheck passed.
   redeploy_release_tag:
-    if: github.event_name == 'workflow_dispatch' && inputs.rollback_release_tag != ''
+    needs: dispatch_mode
+    if: github.event_name == 'workflow_dispatch' && needs.dispatch_mode.outputs.mode == 'release_tag'
     runs-on: ubuntu-latest
     environment: production
     permissions:
