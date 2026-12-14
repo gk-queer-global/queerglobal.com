@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+
+import { computeSiteRevision } from "./lib/site-revision.mjs";
+import { mkdtempTracked } from "./test-helpers/test-temp.mjs";
 
 import {
   EXPECTED_COMING_SOON_TITLE,
@@ -7,6 +12,7 @@ import {
   checkComingSoonProduction,
   checkComingSoonProductionWithRetries,
   htmlContainsTitle,
+  parseCheckArgs,
   parseRetryConfigFromEnv,
   runComingSoonCheck,
 } from "./check-production-site.mjs";
@@ -239,5 +245,79 @@ describe("checkComingSoonProduction host, redirect and revision (GKT-2188 review
     } finally {
       Object.assign(console, orig);
     }
+  });
+
+  /** Quiet console while running the CLI, returning its exit code and output. */
+  const quietly = async (fn) => {
+    const lines = [];
+    const orig = { log: console.log, error: console.error };
+    console.log = (m) => lines.push(String(m));
+    console.error = (m) => lines.push(String(m));
+    try {
+      return { code: await fn(), out: lines.join("\n") };
+    } finally {
+      Object.assign(console, orig);
+    }
+  };
+
+  /** A release's public/ folder in its own checkout, with a page that differs from this checkout's. */
+  const releasePublic = () => {
+    const dir = path.join(mkdtempTracked("release-public-"), "public");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "index.html"), `<html><head><title>${EXPECTED_COMING_SOON_TITLE}</title><meta name="qg-revision" content=""></head><body>older release</body></html>`);
+    return dir;
+  };
+
+  it("--public-dir expects the release folder's revision, not this checkout's (release-tag redeploy)", async () => {
+    const dir = releasePublic();
+    const releaseRevision = computeSiteRevision(dir);
+    const ok = await quietly(() =>
+      runComingSoonCheck([URL_, "--public-dir", dir], { maxTotalMs: 0, logFn: () => {}, fetchImpl: fake({ body: page(releaseRevision) }) }),
+    );
+    assert.equal(ok.code, 0, ok.out);
+    const checkoutRevision = computeSiteRevision(path.resolve("public"));
+    assert.notEqual(checkoutRevision, releaseRevision);
+    const stale = await quietly(() =>
+      runComingSoonCheck([URL_, "--public-dir", dir], { maxTotalMs: 0, logFn: () => {}, fetchImpl: fake({ body: page(checkoutRevision) }) }),
+    );
+    assert.equal(stale.code, 1);
+    assert.match(stale.out, new RegExp(`expected ${releaseRevision}`));
+  });
+
+  it("--public-dir without an index.html refuses (exit 2) before any request", async () => {
+    let called = false;
+    const r = await quietly(() =>
+      runComingSoonCheck([URL_, "--public-dir", mkdtempTracked("empty-public-")], {
+        maxTotalMs: 0,
+        logFn: () => {},
+        fetchImpl: async () => {
+          called = true;
+          throw new Error("must not fetch");
+        },
+      }),
+    );
+    assert.equal(r.code, 2);
+    assert.match(r.out, /expected revision is unknown/);
+    assert.equal(called, false);
+  });
+});
+
+describe("parseCheckArgs", () => {
+  it("reads the URL, --any-revision and --public-dir in any order", () => {
+    assert.deepEqual(parseCheckArgs([]), { ok: true, url: "https://queerglobal.grandkru.com", anyRevision: false, publicDir: undefined });
+    assert.deepEqual(parseCheckArgs(["--public-dir", "../r/public", "https://x.example"]), {
+      ok: true,
+      url: "https://x.example",
+      anyRevision: false,
+      publicDir: "../r/public",
+    });
+    assert.deepEqual(parseCheckArgs(["--any-revision", "https://x.example"]), { ok: true, url: "https://x.example", anyRevision: true, publicDir: undefined });
+  });
+
+  it("refuses a missing folder, both revision options together, or two URLs", () => {
+    assert.match(parseCheckArgs(["--public-dir"]).error, /needs a folder/);
+    assert.match(parseCheckArgs(["--public-dir", "--any-revision"]).error, /needs a folder/);
+    assert.match(parseCheckArgs(["--any-revision", "--public-dir", "p"]).error, /can't be used together/);
+    assert.match(parseCheckArgs(["https://a", "https://b"]).error, /one URL/);
   });
 });

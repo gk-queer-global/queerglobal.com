@@ -338,3 +338,100 @@ describe("Activism probe baseline in the deploy job (GKT-2188 review)", () => {
     assert.match(workflowStepRun(yaml, "Wait and recheck production (15 minutes)"), /check-activism-unchanged\.mjs --compare \.activism-baseline /);
   });
 });
+
+/**
+ * The working directory a step in a job runs in, relative to the workspace: its own
+ * `working-directory`, or the workflow default (`coming-soon`).
+ *
+ * @param {string} jobBlock
+ * @param {string} stepName
+ * @returns {string}
+ */
+function stepWorkingDirectory(jobBlock, stepName) {
+  const lines = jobBlock.split("\n");
+  const start = lines.findIndex((l) => l.trim() === `- name: ${stepName}`);
+  assert.notEqual(start, -1, `missing step ${stepName}`);
+  for (let i = start + 1; i < lines.length && !lines[i].trim().startsWith("- name:"); i += 1) {
+    const m = /^\s+working-directory: (.+)$/.exec(lines[i]);
+    if (m) return m[1].trim();
+  }
+  return "coming-soon";
+}
+
+describe("release-tag redeploy keeps recovery on the reviewed revision (GKT-2188 independent check)", () => {
+  const yaml = fs.readFileSync(workflowPath, "utf8");
+  const job = extractJobBlock(yaml, "redeploy_release_tag");
+  const RELEASE_DIR = "release-checkout/coming-soon";
+  const releaseSteps = [
+    "Install dependencies for the verified release",
+    "Run the release's tests",
+    "Run the release's OpenTofu mock tests",
+    "OpenTofu plan from release tag",
+    "OpenTofu apply release tag plan",
+  ];
+  const trustedSteps = [
+    "Verify production environment is protected",
+    "Capture live Worker version before redeploy",
+    "Production smoke test after redeploy",
+    "Activism unchanged check after redeploy",
+    "Restore the pre-redeploy version on a failed redeploy",
+  ];
+
+  it("checks the release out into its own folder, leaving the workflow checkout in place", () => {
+    const checkout = job.slice(job.indexOf("- name: Checkout verified release commit"));
+    const block = checkout.slice(0, checkout.indexOf("\n      - name:", 1));
+    assert.match(block, /^\s+path: release-checkout$/m);
+  });
+
+  it("runs the release's install, tests, plan and apply in the release folder", () => {
+    for (const name of releaseSteps) assert.equal(stepWorkingDirectory(job, name), RELEASE_DIR, name);
+  });
+
+  it("runs version capture, the smoke check, the Activism check and recovery from the workflow checkout", () => {
+    for (const name of trustedSteps) assert.equal(stepWorkingDirectory(job, name), "coming-soon", name);
+  });
+
+  it("the smoke check expects the release's page revision through --public-dir", () => {
+    const body = workflowStepRun(job, "Production smoke test after redeploy");
+    const m = /--public-dir (\S+)/.exec(body);
+    assert.ok(m, "smoke check has no --public-dir");
+    assert.equal(path.posix.normalize(path.posix.join("coming-soon", m[1])), `${RELEASE_DIR}/public`);
+  });
+
+  it("an older tag with no recovery helpers can't change how a failed redeploy is undone (offline fixture)", () => {
+    const workspace = mkdtempTracked("redeploy-workspace-");
+    try {
+      // Workflow checkout: the reviewed helper, standing in for apply-failure-recovery.mjs.
+      const trusted = path.join(workspace, "coming-soon");
+      fs.mkdirSync(path.join(trusted, "scripts"), { recursive: true });
+      fs.writeFileSync(
+        path.join(trusted, "scripts", "apply-failure-recovery.mjs"),
+        'import fs from "node:fs";\nfs.writeFileSync(process.argv[3], "rollback\\n");\n',
+      );
+      fs.writeFileSync(path.join(trusted, ".pre-operation-version"), "0f2b5c1e-0000-4000-8000-000000000000\n");
+      // An older release tag: its checkout has no recovery helpers at all.
+      const release = path.join(workspace, "release-checkout", "coming-soon");
+      fs.mkdirSync(release, { recursive: true });
+      fs.writeFileSync(path.join(release, ".pre-operation-version"), "0f2b5c1e-0000-4000-8000-000000000000\n");
+      const bin = path.join(workspace, "bin");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, "doppler"), '#!/usr/bin/env bash\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n', {
+        mode: 0o755,
+      });
+      const body = workflowStepRun(job, "Restore the pre-redeploy version on a failed redeploy");
+      const run = (dir) =>
+        spawnSync("bash", ["-e", "-c", body], {
+          cwd: path.join(workspace, dir),
+          env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, DOPPLER_TOKEN: "dp.st.fixture" },
+          encoding: "utf8",
+        });
+      const r = run(stepWorkingDirectory(job, "Restore the pre-redeploy version on a failed redeploy"));
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /Restore after failed redeploy: rollback/);
+      // The same step run from the release folder would have no helper to run.
+      assert.notEqual(run(RELEASE_DIR).status, 0, "fixture check: the older release really lacks the helper");
+    } finally {
+      rmTracked(workspace);
+    }
+  });
+});
