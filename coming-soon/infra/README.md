@@ -78,6 +78,17 @@ TF_VAR_bootstrap_state_passphrase=mock-bootstrap-passphrase-for-ci tofu -chdir=i
 
 Normal deploys run **OpenTofu plan** then **apply** in GitHub Actions: `run-infra-tofu-plan.sh` writes a plan and stamps it with `GITHUB_RUN_ID`; `run-infra-tofu-apply.sh` refuses to apply unless the stamp matches the current run. The deploy job requires the **production** environment (manual approval).
 
+### When the apply itself fails
+
+A failed apply can still change production. OpenTofu may publish the new Worker version and then fail on the custom domain. The step **Recover from a failed apply** runs only in that case. It reads what the Worker serves now and compares it with the version captured before apply (`scripts/apply-failure-recovery.mjs`):
+
+- The captured version is still live: nothing on the Worker changed, and no write is sent.
+- A different version is live: it deploys the captured version at 100% and reads the deployments back to confirm it.
+- First deploy (the capture step wrote the first-deploy marker): it runs `run-infra-first-deploy-cleanup.sh`, which destroys only what OpenTofu recorded in state and checks each identity first.
+- Anything it can't explain (an empty capture file, a Worker that existed and is now gone, a deployment with no usable version, an API error) stops the step with an error and changes nothing. Recover by hand from the job log.
+
+The job still fails, because the apply failed. Manual check: `npm test` runs the module's unit and stand-in Cloudflare tests and runs this step's shell body with stand-in `doppler`, `node` and `bash` commands.
+
 ## No local apply
 
 There is no break-glass apply script. `scripts/run-infra-tofu-apply.sh` applies only a plan that `scripts/run-infra-tofu-plan.sh` wrote and stamped earlier in the same workflow run, inside a job that needs the **production** environment approval. Run without that stamped plan, it refuses before calling OpenTofu.

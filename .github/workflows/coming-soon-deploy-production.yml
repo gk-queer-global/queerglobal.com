@@ -150,6 +150,34 @@ jobs:
           doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID,TF_STATE_BUCKET,TF_STATE_KEY,TF_STATE_REGION,TF_STATE_ENDPOINT,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
             bash scripts/run-infra-tofu-apply.sh
 
+      # A failed apply can still have changed production: OpenTofu may publish the new
+      # Worker version and then fail on the custom domain. The smoke test and the smoke
+      # rollback below only run after a successful apply, so this step reads what is
+      # live and undoes only what took effect (GKT-2188 review, "a partial apply skips
+      # recovery"). The job still fails, because the apply failed.
+      - name: Recover from a failed apply
+        id: apply_recovery
+        if: failure() && steps.apply.outcome == 'failure'
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
+            node scripts/apply-failure-recovery.mjs .previous-worker-version .apply-recovery-action
+          action="$(tr -d '\n' < .apply-recovery-action)"
+          case "$action" in
+            none|rollback)
+              echo "Recovery after failed apply: $action"
+              ;;
+            cleanup)
+              doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID,TF_STATE_BUCKET,TF_STATE_KEY,TF_STATE_REGION,TF_STATE_ENDPOINT,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
+                bash scripts/run-infra-first-deploy-cleanup.sh .previous-worker-version
+              ;;
+            *)
+              echo "Unknown recovery action: $action" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Production smoke test
         id: smoke
         run: node scripts/check-production-site.mjs https://queerglobal.grandkru.com
