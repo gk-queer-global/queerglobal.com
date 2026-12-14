@@ -20,7 +20,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const WRANGLER = "wrangler@4.152.0";
 const USER = "e2e-user";
@@ -47,11 +47,14 @@ function get(url, headers = {}) {
 }
 
 /**
- * npx is a .cmd shim on Windows, which Node only starts through a shell.
- * @returns {{ command: string, shell: boolean }}
+ * npx is a .cmd shim on Windows, which Node won't start without a shell. To
+ * stay shell-free everywhere, run npm's own npx-cli.js with this Node there;
+ * the Windows installer puts npm next to node.exe.
+ * @returns {{ command: string, args: string[] }}
  */
-export function npxLauncher(platform = process.platform) {
-  return platform === "win32" ? { command: "npx.cmd", shell: true } : { command: "npx", shell: false };
+export function npxLauncher(platform = process.platform, nodePath = process.execPath) {
+  if (platform !== "win32") return { command: "npx", args: [] };
+  return { command: nodePath, args: [join(dirname(nodePath), "node_modules", "npm", "bin", "npx-cli.js")] };
 }
 
 async function waitUp(base, child, startError) {
@@ -76,6 +79,7 @@ const launcher = npxLauncher();
 const child = spawn(
   launcher.command,
   [
+    ...launcher.args,
     "--yes", WRANGLER, "pages", "dev", ".", "--ip", "127.0.0.1", "--port", String(port), "--persist-to", state,
     "--binding", `BASIC_AUTH_USER=${USER}`, "--binding", `BASIC_AUTH_PASS=${PASS}`, "--binding", "LOGIN_MAX_FAILURES=3",
     "--d1", "LOGIN_THROTTLE_DB=login-throttle-e2e",
@@ -84,7 +88,6 @@ const child = spawn(
     cwd: ROOT,
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
-    shell: launcher.shell,
     env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" },
   },
 );
