@@ -140,6 +140,30 @@ describe("bootstrap-state-restore.sh fail closed", () => {
 });
 
 describe("bootstrap-tofu-apply.sh", () => {
+  it("makes no Doppler call at all when preflight fails, so a first run creates no passphrase", () => {
+    const calls = path.join(mkdtempTracked("doppler-calls-"), "argv");
+    const doppler = stubBin("doppler", `echo "$*" >> "${calls}"; exit 0`);
+    const node = stubBin(
+      "node",
+      `case "$*" in *preflight-bootstrap.mjs*) echo "preflight failed" >&2; exit 1 ;; *bootstrap-export-committed-env.mjs*) exec "${process.execPath}" "$@" ;; *) exit 1 ;; esac`,
+    );
+    const tofu = stubBin("tofu", "exit 0");
+    const nodeBin = path.dirname(process.execPath);
+    const r = spawnSync("bash", ["scripts/bootstrap-tofu-apply.sh"], {
+      cwd: bootstrapTree(),
+      env: {
+        PATH: `${node}:${tofu}:${doppler}:${nodeBin}:/usr/bin:/bin`,
+        HOME: os.tmpdir(),
+        BOOTSTRAP_FIRST_RUN: "1",
+        TF_VAR_doppler_project: "queerglobal",
+      },
+      encoding: "utf8",
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /preflight failed/);
+    assert.equal(fs.existsSync(calls), false, `doppler was called before preflight passed: ${fs.existsSync(calls) ? fs.readFileSync(calls, "utf8") : ""}`);
+  });
+
   it("never calls tofu when preflight fails", () => {
     const log = path.join(mkdtempTracked("tofu-"), "argv");
     const bin = stubBin("tofu", `echo "$*" >> "${log}"`);

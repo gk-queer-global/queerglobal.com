@@ -332,16 +332,23 @@ jobs:
           fi
           echo "VERIFIED_RELEASE_SHA=$VERIFIED_SHA" >> "$GITHUB_ENV"
 
+      # Runs from the main checkout, whose dependencies are installed, before the
+      # release checkout below cleans node_modules away (GKT-2188 review).
+      - name: Verify production environment is protected
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/verify-production-environment.mjs
+
       - name: Checkout verified release commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ env.VERIFIED_RELEASE_SHA }}
 
-      - name: Verify production environment is protected
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/verify-production-environment.mjs
+      # The checkout above cleans the workspace, so the release's own lockfile is
+      # installed before any later step imports a package.
+      - name: Install dependencies for the verified release
+        run: npm ci
 
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2

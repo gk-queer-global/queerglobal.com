@@ -35,10 +35,13 @@ _on_exit() {
   exit "$code"
 }
 
+trap '_on_exit' EXIT
+# Read-only preflight first: loading the passphrase can create it in Doppler on a
+# first run, so nothing is written until every token and setting has been checked
+# (GKT-2188 review).
+node "$dir/scripts/preflight-bootstrap.mjs"
 # shellcheck source=scripts/bootstrap-passphrase-env.sh
 . "$dir/scripts/bootstrap-passphrase-env.sh"
-trap '_on_exit' EXIT
-node "$dir/scripts/preflight-bootstrap.mjs"
 bash "$dir/scripts/bootstrap-tofu-init.sh" "$bootstrap_dir"
 apply_started=1
 set +e

@@ -70,6 +70,27 @@ describe("deploy-production redeploy_release_tag job", () => {
     assert.ok(npmIdx < validateIdx, "validate must run after npm ci");
   });
 
+  it("verifies the production environment before the release checkout cleans node_modules", () => {
+    const verifyIdx = stepIndex(job, "Verify production environment is protected");
+    const tagCheckoutIdx = stepIndex(job, "Checkout verified release commit");
+    const firstInstallIdx = stepIndex(job, "Install dependencies");
+    assert.ok(firstInstallIdx < verifyIdx, "verifier needs installed dependencies");
+    assert.ok(verifyIdx < tagCheckoutIdx, "verifier must run before the second checkout");
+  });
+
+  it("reinstalls dependencies right after the release checkout, before any node step", () => {
+    const tagCheckoutIdx = stepIndex(job, "Checkout verified release commit");
+    const reinstallIdx = stepIndex(job, "Install dependencies for the verified release");
+    assert.equal(reinstallIdx, tagCheckoutIdx + 1);
+    const steps = job.split(/\n(?=      - name: )/).slice(1);
+    for (const step of steps.slice(tagCheckoutIdx + 2)) {
+      if (/\bnode scripts\//.test(step) || /scripts\/run-infra-tofu/.test(step)) {
+        return;
+      }
+    }
+    assert.fail("expected a node or tofu step after the reinstall");
+  });
+
   it("checks out the release tag only after validation", () => {
     const validateIdx = stepIndex(job, "Validate release tag prefix");
     const verifyIdx = stepIndex(job, "Verify release tag commit is on main");
