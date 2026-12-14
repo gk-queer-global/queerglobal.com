@@ -324,7 +324,7 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
-            node scripts/capture-worker-version.mjs .pre-operation-version
+            node scripts/capture-worker-version.mjs .pre-operation-version --allow-split
           if [ "$(tr -d '\n' < .pre-operation-version)" = "__NO_PREVIOUS_WORKER__" ]; then
             echo "There is no Worker to roll back; nothing was run." >&2
             exit 1

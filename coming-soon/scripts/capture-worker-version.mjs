@@ -89,7 +89,7 @@ export async function listCustomDomainsForHostname({ accountId, apiToken, hostna
 }
 
 /**
- * @param {{ accountId: string, apiToken: string, scriptName: string, hostname: string, fetchImpl?: typeof fetch }} input
+ * @param {{ accountId: string, apiToken: string, scriptName: string, hostname: string, fetchImpl?: typeof fetch, allowSplit?: boolean }} input
  * @returns {Promise<PreviousWorker>}
  */
 export async function probePreviousWorker(input) {
@@ -97,6 +97,19 @@ export async function probePreviousWorker(input) {
   const deployments = await readDeploymentsOrAbsent({ ...input, fetchImpl });
 
   if (deployments !== null) {
+    // Rollback deploys one version at 100%. If traffic is split now, a rollback
+    // couldn't put the split back, so stop before apply instead (GKT-2188 review,
+    // "automated rollback loses an existing traffic split").
+    const live = (deployments[0]?.versions ?? []).filter((v) => Number(v?.percentage) > 0);
+    // A manual Worker rollback is how an operator ends a split, so it passes
+    // `allowSplit` and records the first version that has traffic, as before.
+    if (live.length > 1 && !input.allowSplit) {
+      const split = live.map((v) => `${v.version_id} ${v.percentage}%`).join(", ");
+      throw new Error(
+        `Worker ${input.scriptName} has a traffic split (${split}). ` +
+          "Rollback can only restore one version at 100%, so this deploy stops before apply. Move traffic to one version first.",
+      );
+    }
     const versionId = getLatestDeploymentVersionId(deployments);
     if (!versionId) {
       throw new Error(
@@ -129,6 +142,7 @@ export async function probePreviousWorker(input) {
  *   hostname?: string,
  *   outputPath?: string,
  *   fetchImpl?: typeof fetch,
+ *   allowSplit?: boolean,
  * }} [options]
  * @returns {Promise<string | null>} the live version ID, or null on a proven first deploy
  */
@@ -148,6 +162,7 @@ export async function captureWorkerVersionId(options = {}) {
     scriptName,
     hostname,
     fetchImpl: options.fetchImpl,
+    allowSplit: options.allowSplit === true,
   });
   const versionId = previous.kind === "existing" ? previous.versionId : null;
   if (options.outputPath) {
@@ -165,8 +180,10 @@ if (
   process.argv[1] !== undefined &&
   path.resolve(process.argv[1]) === path.resolve(thisFile)
 ) {
-  const outputPath = process.argv[2] ?? ".previous-worker-version";
-  const versionId = await captureWorkerVersionId({ outputPath });
+  const args = process.argv.slice(2);
+  const allowSplit = args.includes("--allow-split");
+  const outputPath = args.find((a) => a !== "--allow-split") ?? ".previous-worker-version";
+  const versionId = await captureWorkerVersionId({ outputPath, allowSplit });
   if (!versionId) {
     console.log("No previous Worker and no custom domain found (proven first deploy).");
   } else {

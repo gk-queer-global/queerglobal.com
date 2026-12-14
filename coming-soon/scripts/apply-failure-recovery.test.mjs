@@ -213,7 +213,7 @@ describe("deploy workflow: recovery after a failed apply", () => {
     );
     fs.writeFileSync(
       path.join(bin, "node"),
-      `#!/bin/sh\necho "node $*" >> "${log}"\nfor last in "$@"; do :; done\nprintf '%s\\n' "${action}" > "$last"\n`,
+      `#!/bin/sh\necho "node $*" >> "${log}"\nfor a in "$@"; do case "$a" in --*) ;; *) last="$a" ;; esac; done\nprintf '%s\\n' "${action}" > "$last"\n`,
       { mode: 0o755 },
     );
     fs.writeFileSync(path.join(bin, "bash-stub"), `#!/bin/sh\necho "bash $*" >> "${log}"\n`, { mode: 0o755 });
@@ -277,7 +277,7 @@ describe("deploy workflow: manual recovery paths check the result and restore on
     fs.mkdirSync(bin);
     const log = path.join(dir, "calls.log");
     fs.writeFileSync(path.join(bin, "doppler"), `#!/bin/sh\necho "doppler $*" >> "${log}"\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n`, { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, "node"), `#!/bin/sh\necho "node $*" >> "${log}"\nfor last in "$@"; do :; done\nprintf '%s\\n' "${action}" > "$last"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "node"), `#!/bin/sh\necho "node $*" >> "${log}"\nfor a in "$@"; do case "$a" in --*) ;; *) last="$a" ;; esac; done\nprintf '%s\\n' "${action}" > "$last"\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, "bash-stub"), `#!/bin/sh\necho "bash $*" >> "${log}"\n`, { mode: 0o755 });
     const body = workflowStepRun(yaml, name).replace(/\bbash scripts\//g, "bash-stub scripts/");
     const r = spawnSync("/bin/bash", ["-eo", "pipefail", "-c", body], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, DOPPLER_TOKEN: "stand-in" }, encoding: "utf8" });
@@ -303,7 +303,7 @@ describe("deploy workflow: manual recovery paths check the result and restore on
   it("Worker rollback: refuses to start when there is no Worker to roll back", () => {
     const r = runNamedStep("Capture live Worker version before rollback", "__NO_PREVIOUS_WORKER__");
     assert.notEqual(r.status, 0);
-    assert.match(r.calls, /capture-worker-version\.mjs \.pre-operation-version/);
+    assert.match(r.calls, /capture-worker-version\.mjs \.pre-operation-version --allow-split/);
   });
 
   it("Worker rollback: restore never runs the OpenTofu cleanup", () => {
