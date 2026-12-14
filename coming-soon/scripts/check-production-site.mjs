@@ -11,6 +11,7 @@
  * @exports {runComingSoonCheck} runComingSoonCheck - CLI helper; returns process exit code.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +26,45 @@ export const EXPECTED_HTTP_STATUS = 200;
 
 /** CLI flag: skip the revision check (manual Worker rollback to an older version). */
 export const ANY_REVISION_FLAG = "--any-revision";
+
+/**
+ * CLI option: `--public-dir <path>` names the public/ folder whose revision is expected. The
+ * release-tag redeploy runs this check from the reviewed workflow checkout while the release
+ * sits in its own folder, so the expected revision must come from the release (GKT-2188).
+ */
+export const PUBLIC_DIR_OPTION = "--public-dir";
+
+/**
+ * Split CLI arguments into the URL, the any-revision flag and an optional public/ folder.
+ *
+ * @param {string[]} argv
+ * @returns {{ ok: true, url: string, anyRevision: boolean, publicDir?: string } | { ok: false, error: string }}
+ */
+export function parseCheckArgs(argv) {
+  let anyRevision = false;
+  /** @type {string | undefined} */
+  let publicDir;
+  /** @type {string[]} */
+  const positional = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === ANY_REVISION_FLAG) {
+      anyRevision = true;
+    } else if (a === PUBLIC_DIR_OPTION) {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith("--")) return { ok: false, error: `${PUBLIC_DIR_OPTION} needs a folder.` };
+      publicDir = v;
+      i += 1;
+    } else {
+      positional.push(a);
+    }
+  }
+  if (anyRevision && publicDir !== undefined) {
+    return { ok: false, error: `${ANY_REVISION_FLAG} and ${PUBLIC_DIR_OPTION} can't be used together.` };
+  }
+  if (positional.length > 1) return { ok: false, error: `Expected one URL, got ${positional.length}.` };
+  return { ok: true, url: positional[0] ?? "https://queerglobal.grandkru.com", anyRevision, publicDir };
+}
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 
@@ -278,13 +318,19 @@ export async function runComingSoonCheck(argv = process.argv.slice(2), options =
   // `--any-revision` is for a manual rollback to a Worker version whose page revision
   // this checkout can't know. Status, host, redirects and the exact title are still
   // checked (GKT-2188 review, manual recovery health checks).
-  const anyRevision = argv.includes(ANY_REVISION_FLAG);
-  const positional = argv.filter((a) => a !== ANY_REVISION_FLAG);
-  const url = positional[0] ?? "https://queerglobal.grandkru.com";
-  // The revision of the checked-out public/ is the one this job deployed (or redeployed from a release tag).
-  const expectedRevision = anyRevision
-    ? undefined
-    : (options.expectedRevision ?? computeSiteRevision(options.publicDir ?? PUBLIC_DIR));
+  const args = parseCheckArgs(argv);
+  if (!args.ok) {
+    console.error(`Production check: ${args.error}`);
+    return 2;
+  }
+  const { url, anyRevision } = args;
+  const publicDir = args.publicDir ?? options.publicDir ?? PUBLIC_DIR;
+  if (!anyRevision && options.expectedRevision === undefined && !fs.existsSync(path.join(publicDir, "index.html"))) {
+    console.error(`Production check: no index.html in ${publicDir}, so the expected revision is unknown.`);
+    return 2;
+  }
+  // The revision of the deployed public/ (this checkout's, or the release's under --public-dir).
+  const expectedRevision = anyRevision ? undefined : (options.expectedRevision ?? computeSiteRevision(publicDir));
   const result = await checkComingSoonProductionWithRetries(url, { ...options, expectedRevision });
   if (result.ok) {
     const what = anyRevision ? "(any revision)" : `and revision ${expectedRevision}`;

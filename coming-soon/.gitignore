@@ -5,6 +5,7 @@ infra/.terraform/
 infra/bootstrap/.terraform/
 infra/bootstrap/terraform.tfstate
 infra/bootstrap/terraform.tfstate.backup
+infra/bootstrap/terraform.tfstate.pre-rotation
 infra/backend.hcl
 *.tfplan
 tfplan

@@ -363,29 +363,58 @@ exit 0`,
 const OLD_PASS = "old-passphrase-0000000000";
 const NEW_PASS = "new-passphrase-1111111111";
 
+const ORIGINAL_STATE = '{"encrypted":"stand-in"}';
+const REENCRYPTED_STATE = '{"encrypted":"re-encrypted"}';
+
 /**
  * Run the real rotate script with stub tofu and doppler on PATH.
- * @param {{ stdin: string, showOutput?: string, dopplerNext?: string }} opts
+ *
+ * The doppler stub keeps one file per secret, so read-backs see earlier writes. The tofu
+ * stub rewrites the state file on every refresh-only apply, standing in for re-encryption.
+ *
+ * @param {{ stdin: string, showOutput?: string, dopplerNext?: string, planExit?: number,
+ *   failApply?: number, failSet?: string, failGet?: string, preexistingSnapshot?: boolean }} opts
+ *   failApply: which refresh-only apply (1 or 2) exits 1. failSet and failGet: the secret
+ *   name whose set or get exits 1.
  */
 function runRotate(opts) {
   const work = mkdtempTracked("rotate-");
   const state = path.join(work, "state");
   fs.mkdirSync(state);
-  fs.writeFileSync(path.join(state, "terraform.tfstate"), '{"encrypted":"stand-in"}');
+  const stateFile = path.join(state, "terraform.tfstate");
+  const snapshot = path.join(state, "terraform.tfstate.pre-rotation");
+  fs.writeFileSync(stateFile, ORIGINAL_STATE);
+  if (opts.preexistingSnapshot) fs.writeFileSync(snapshot, ORIGINAL_STATE);
   const log = path.join(work, "doppler.log");
+  const tofuLog = path.join(work, "tofu.log");
+  const store = path.join(work, "store");
+  fs.mkdirSync(store);
+  fs.writeFileSync(path.join(store, "BOOTSTRAP_STATE_ENCRYPTED"), ORIGINAL_STATE);
+  fs.writeFileSync(path.join(store, "BOOTSTRAP_STATE_PASSPHRASE"), OLD_PASS);
+  fs.writeFileSync(path.join(store, "BOOTSTRAP_STATE_PASSPHRASE_NEXT"), opts.dopplerNext ?? NEW_PASS);
   const tofu = stubBin(
     "tofu",
-    `case "$*" in
+    `printf '%s\\n' "$*" >> "${tofuLog}"
+case "$*" in
   *" show "*|*" show") printf '%s\\n' "${opts.showOutput ?? "Error: decryption failed for all provided methods"}" >&2; exit 1 ;;
-  *) exit 0 ;;
-esac`,
+  *" apply "*)
+    n=$(grep -c ' apply ' "${tofuLog}")
+    if [ "$n" = "${opts.failApply ?? 0}" ]; then exit 1; fi
+    printf '%s' '${REENCRYPTED_STATE}' > "${stateFile}" ;;
+  *" plan "*) exit ${opts.planExit ?? 0} ;;
+esac
+exit 0`,
   );
   const doppler = stubBin(
     "doppler",
     `stdin=""
 if [ "$2" = "set" ]; then stdin="$(cat)"; fi
 printf '%s\\t%s\\n' "$*" "$stdin" >> "${log}"
-if [ "$2" = "get" ]; then printf '%s' "${opts.dopplerNext ?? NEW_PASS}"; fi
+case "$2" in
+  get) if [ "$3" = "${opts.failGet ?? ""}" ]; then exit 1; fi; cat "${store}/$3" ;;
+  set) if [ "$3" = "${opts.failSet ?? ""}" ]; then exit 1; fi; printf '%s' "$stdin" > "${store}/$3" ;;
+  delete) rm -f "${store}/$3" ;;
+esac
 exit 0`,
   );
   const r = spawnSync("bash", ["scripts/bootstrap-passphrase-rotate.sh", state], {
@@ -407,24 +436,44 @@ exit 0`,
         return { argv, stdin };
       })
     : [];
-  return { ...r, calls };
+  const secret = (name) => {
+    const f = path.join(store, name);
+    return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : undefined;
+  };
+  const tofuCalls = fs.existsSync(tofuLog) ? fs.readFileSync(tofuLog, "utf8").trim().split("\n").filter(Boolean) : [];
+  return {
+    ...r,
+    calls,
+    tofuCalls,
+    secret,
+    localState: () => fs.readFileSync(stateFile, "utf8"),
+    snapshotExists: () => fs.existsSync(snapshot),
+  };
 }
 
+/** @param {{ argv: string }[]} calls */
+const verbs = (calls) => calls.map((c) => c.argv.split(" ").slice(0, 3).join(" "));
+
 describe("bootstrap-passphrase-rotate.sh promote (real script, stub tofu and doppler)", () => {
-  it("reads NEXT, backs up, sets PASSPHRASE from stdin, then deletes NEXT; no secret on argv", () => {
+  it("saves the previous pair, promotes the new one, reads it back, then deletes NEXT; no secret on argv", () => {
     const r = runRotate({ stdin: "rotate\npromote\n" });
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(
-      r.calls.map((c) => c.argv.split(" ").slice(0, 3).join(" ")),
-      [
-        "secrets get BOOTSTRAP_STATE_PASSPHRASE_NEXT",
-        "secrets set BOOTSTRAP_STATE_ENCRYPTED",
-        "secrets set BOOTSTRAP_STATE_PASSPHRASE",
-        "secrets delete BOOTSTRAP_STATE_PASSPHRASE_NEXT",
-      ],
-    );
-    assert.equal(r.calls[1].stdin, '{"encrypted":"stand-in"}');
-    assert.equal(r.calls[2].stdin, NEW_PASS);
+    assert.deepEqual(verbs(r.calls), [
+      "secrets get BOOTSTRAP_STATE_PASSPHRASE_NEXT",
+      "secrets set BOOTSTRAP_STATE_ENCRYPTED_PREVIOUS",
+      "secrets set BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS",
+      "secrets set BOOTSTRAP_STATE_ENCRYPTED",
+      "secrets set BOOTSTRAP_STATE_PASSPHRASE",
+      "secrets get BOOTSTRAP_STATE_PASSPHRASE",
+      "secrets get BOOTSTRAP_STATE_ENCRYPTED",
+      "secrets delete BOOTSTRAP_STATE_PASSPHRASE_NEXT",
+    ]);
+    assert.equal(r.secret("BOOTSTRAP_STATE_ENCRYPTED_PREVIOUS"), ORIGINAL_STATE, "previous state is the pre-rotation copy");
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS"), OLD_PASS);
+    assert.equal(r.secret("BOOTSTRAP_STATE_ENCRYPTED"), REENCRYPTED_STATE);
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE"), NEW_PASS);
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE_NEXT"), undefined);
+    assert.equal(r.snapshotExists(), false, "snapshot removed only after the read-back passed");
     for (const c of r.calls) {
       assert.doesNotMatch(c.argv, new RegExp(`${OLD_PASS}|${NEW_PASS}`));
     }
@@ -448,6 +497,7 @@ describe("bootstrap-passphrase-rotate.sh promote (real script, stub tofu and dop
     assert.equal(r.status, 1);
     assert.match(r.stderr, /Promotion skipped/);
     assert.deepEqual(r.calls, []);
+    assert.equal(r.snapshotExists(), true, "the old-passphrase copy is kept for a manual promotion");
   });
 
   it("refuses to promote when Doppler NEXT differs from the re-encryption passphrase", () => {
@@ -455,10 +505,12 @@ describe("bootstrap-passphrase-rotate.sh promote (real script, stub tofu and dop
     assert.equal(r.status, 1);
     assert.match(r.stderr, /does not match/);
     assert.deepEqual(
-      r.calls.map((c) => c.argv.split(" ").slice(0, 3).join(" ")),
+      verbs(r.calls),
       ["secrets get BOOTSTRAP_STATE_PASSPHRASE_NEXT"],
       "no Doppler write (including the state backup) before NEXT matches",
     );
+    assert.equal(r.localState(), ORIGINAL_STATE, "local re-encryption undone, so state pairs with the current key");
+    assert.equal(r.snapshotExists(), false);
   });
 
   it("bootstrap README does not tell readers to export TF_VAR_cloudflare_account_id", () => {
@@ -473,6 +525,75 @@ describe("bootstrap-passphrase-rotate.sh promote (real script, stub tofu and dop
     assert.equal(r.status, 1);
     assert.match(r.stderr, /unexpected reason/);
     assert.deepEqual(r.calls, []);
+    assert.equal(r.localState(), ORIGINAL_STATE);
+  });
+});
+
+describe("bootstrap-passphrase-rotate.sh keeps a recoverable state/key pair (GKT-2188 review)", () => {
+  it("treats verification plan exit 2 (unrelated drift) as decrypted, not as a failure", () => {
+    const r = runRotate({ stdin: "rotate\npromote\n", planExit: 2 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /changes unrelated to encryption/);
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE"), NEW_PASS);
+  });
+
+  it("undoes the local re-encryption when the verification plan errors (exit 1), with no Doppler call", () => {
+    const r = runRotate({ stdin: "rotate\npromote\n", planExit: 1 });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Verification plan with the new passphrase failed \(exit 1\)/);
+    assert.equal(r.localState(), ORIGINAL_STATE);
+    assert.equal(r.snapshotExists(), false);
+    assert.deepEqual(r.calls, []);
+  });
+
+  for (const failApply of [1, 2]) {
+    it(`undoes the local re-encryption when refresh-only apply ${failApply} fails`, () => {
+      const r = runRotate({ stdin: "rotate\npromote\n", failApply });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /Restored .* from the pre-rotation snapshot/);
+      assert.equal(r.localState(), ORIGINAL_STATE);
+      assert.deepEqual(r.calls, []);
+    });
+  }
+
+  it("refuses to start over an unfinished rotation's snapshot, before any tofu call", () => {
+    const r = runRotate({ stdin: "rotate\npromote\n", preexistingSnapshot: true });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /pre-rotation snapshot already exists/);
+    assert.deepEqual(r.tofuCalls, []);
+    assert.deepEqual(r.calls, []);
+  });
+
+  it("leaves the current pair untouched and undoes the local re-encryption when saving the previous pair fails", () => {
+    const r = runRotate({ stdin: "rotate\npromote\n", failSet: "BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /current pair is unchanged/);
+    assert.equal(r.secret("BOOTSTRAP_STATE_ENCRYPTED"), ORIGINAL_STATE);
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE"), OLD_PASS);
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE_NEXT"), NEW_PASS);
+    assert.equal(r.localState(), ORIGINAL_STATE);
+  });
+
+  for (const failSet of ["BOOTSTRAP_STATE_ENCRYPTED", "BOOTSTRAP_STATE_PASSPHRASE"]) {
+    it(`a failed ${failSet} write mid-promotion keeps the previous pair, NEXT and the local snapshot`, () => {
+      const r = runRotate({ stdin: "rotate\npromote\n", failSet });
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /Promotion stopped part way/);
+      assert.equal(r.secret("BOOTSTRAP_STATE_ENCRYPTED_PREVIOUS"), ORIGINAL_STATE);
+      assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS"), OLD_PASS);
+      assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE_NEXT"), NEW_PASS, "NEXT is not deleted before the read-back");
+      assert.equal(r.localState(), REENCRYPTED_STATE, "local state still pairs with NEXT");
+      assert.equal(r.snapshotExists(), true);
+      assert.doesNotMatch(verbs(r.calls).join("\n"), /delete/);
+    });
+  }
+
+  it("does not delete NEXT or the snapshot when the read-back fails", () => {
+    const r = runRotate({ stdin: "rotate\npromote\n", failGet: "BOOTSTRAP_STATE_ENCRYPTED" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /BOOTSTRAP_STATE_ENCRYPTED does not match/);
+    assert.equal(r.secret("BOOTSTRAP_STATE_PASSPHRASE_NEXT"), NEW_PASS);
+    assert.equal(r.snapshotExists(), true);
   });
 });
 

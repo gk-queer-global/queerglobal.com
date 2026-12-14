@@ -406,22 +406,27 @@ jobs:
           fi
           echo "VERIFIED_RELEASE_SHA=$VERIFIED_SHA" >> "$GITHUB_ENV"
 
-      # Runs from the main checkout, whose dependencies are installed, before the
-      # release checkout below cleans node_modules away (GKT-2188 review).
+      # Runs from the workflow checkout (the reviewed revision this job was dispatched
+      # from), before any release code is on the runner (GKT-2188 review).
       - name: Verify production environment is protected
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/verify-production-environment.mjs
 
+      # The release goes in its own folder. Its tests, mock tests, plan and apply run
+      # there. Version capture, the smoke check, the Activism check and recovery keep
+      # running from the workflow checkout, so an older tag's helpers (missing, or
+      # different from the reviewed ones) never decide how a failed redeploy is undone
+      # (GKT-2188 independent check of release-tag recovery).
       - name: Checkout verified release commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ env.VERIFIED_RELEASE_SHA }}
+          path: release-checkout
 
-      # The checkout above cleans the workspace, so the release's own lockfile is
-      # installed before any later step imports a package.
       - name: Install dependencies for the verified release
+        working-directory: release-checkout/coming-soon
         run: npm ci
 
       - name: Setup OpenTofu
@@ -431,11 +436,13 @@ jobs:
           checksums: 8ccbc6f8ee21d2827715f3c6e08a9b3e0209b1e62057c05067ef117e047c1a80
 
       - name: Run the release's tests
+        working-directory: release-checkout/coming-soon
         run: npm test
 
       # Mock-only plans; the .terraform folders are removed so the real backend init
       # in the plan step starts clean.
       - name: Run the release's OpenTofu mock tests
+        working-directory: release-checkout/coming-soon
         env:
           TF_VAR_bootstrap_state_passphrase: mock-bootstrap-passphrase-for-ci
         run: |
@@ -457,6 +464,7 @@ jobs:
             node scripts/capture-worker-version.mjs .pre-operation-version
 
       - name: OpenTofu plan from release tag
+        working-directory: release-checkout/coming-soon
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           INFRA_CI_PLAN_DIR: ${{ runner.temp }}/infra-plan-${{ github.run_id }}
@@ -466,6 +474,7 @@ jobs:
 
       - name: OpenTofu apply release tag plan
         id: redeploy_apply
+        working-directory: release-checkout/coming-soon
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           ROLLBACK_RELEASE_TAG: ${{ inputs.rollback_release_tag }}
@@ -479,7 +488,7 @@ jobs:
 
       - name: Production smoke test after redeploy
         id: redeploy_smoke
-        run: node scripts/check-production-site.mjs https://queerglobal.grandkru.com
+        run: node scripts/check-production-site.mjs https://queerglobal.grandkru.com --public-dir ../release-checkout/coming-soon/public
 
       - name: Activism unchanged check after redeploy
         run: node scripts/check-activism-unchanged.mjs https://activism.grandkru.com

@@ -46,6 +46,18 @@ rotate_once() {
   export TF_VAR_bootstrap_state_passphrase_next="$new"
   bash "$root/scripts/bootstrap-passphrase-rotate.sh" "$work/fixture" <<<rotate
   assert_state_key_provider
+  # Without promotion the old-passphrase copy is kept, and it still decrypts with the old one.
+  snapshot="$work/fixture/terraform.tfstate.pre-rotation"
+  if [ ! -f "$snapshot" ]; then
+    echo "Expected the pre-rotation snapshot to be kept when Doppler is not promoted." >&2
+    exit 1
+  fi
+  if ! grep -q 'encryption' "$snapshot"; then
+    echo "Expected the pre-rotation snapshot to be encrypted state." >&2
+    exit 1
+  fi
+  # The operator promotes by hand, then deletes the snapshot (infra/bootstrap/README.md).
+  rm -f "$snapshot"
   export TF_VAR_bootstrap_state_passphrase="$new"
   export TF_VAR_bootstrap_state_passphrase_next=""
   if ! tofu -chdir="$work/fixture" show -no-color >/dev/null; then
