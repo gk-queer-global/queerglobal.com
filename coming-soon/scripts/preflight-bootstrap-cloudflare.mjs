@@ -151,7 +151,9 @@ export async function cloudflareProbeR2Buckets(input) {
       error: `Cloudflare R2 probe failed (need Workers R2 Storage access on account ${input.accountId}): ${message}${code !== undefined ? ` (code ${code})` : ""}. R2 write cannot be verified by a read probe; the first bootstrap apply fails closed if write is missing.`,
     };
   }
-  if (!Array.isArray(body.result)) {
+  // The list endpoint wraps the array: { result: { buckets: [...] } }
+  // (cloudflare-typescript BucketListResponse { buckets: Array<Bucket> }).
+  if (!Array.isArray(body.result?.buckets)) {
     return { ok: false, error: "Cloudflare R2 probe returned an unexpected payload." };
   }
   return { ok: true };

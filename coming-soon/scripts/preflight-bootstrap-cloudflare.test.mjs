@@ -249,3 +249,41 @@ describe("cloudflareVerifyActiveToken", () => {
     assert.equal(result.ok, false);
   });
 });
+
+describe("cloudflareProbeR2Buckets response shape (GKT-2188 review)", () => {
+  /** @param {unknown} result */
+  const r2Returning = (result) =>
+    fetchWith((path) =>
+      path.includes("/r2/buckets")
+        ? { ok: true, status: 200, statusText: "OK", json: async () => ({ success: true, errors: [], result }) }
+        : undefined,
+    );
+
+  it("accepts the real list shape, result.buckets", async () => {
+    const r = await cloudflareProbeR2Buckets({
+      token: "t",
+      accountId: ACCOUNT_ID,
+      fetchImpl: r2Returning({ buckets: [{ name: "b", creation_date: "2024-01-01T00:00:00.000Z" }] }),
+    });
+    assert.deepEqual(r, { ok: true });
+  });
+
+  it("accepts an account with no buckets yet", async () => {
+    const r = await cloudflareProbeR2Buckets({
+      token: "t",
+      accountId: ACCOUNT_ID,
+      fetchImpl: r2Returning({ buckets: [] }),
+    });
+    assert.deepEqual(r, { ok: true });
+  });
+
+  it("rejects a flat array, which is not what Cloudflare returns", async () => {
+    const r = await cloudflareProbeR2Buckets({
+      token: "t",
+      accountId: ACCOUNT_ID,
+      fetchImpl: r2Returning([{ name: "b" }]),
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.ok ? "" : r.error, /unexpected payload/);
+  });
+});

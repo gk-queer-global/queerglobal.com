@@ -65,7 +65,7 @@ export function bootstrapStandInFetch() {
           success: true,
           errors: [],
           messages: [],
-          result: [{ name: "existing-bucket", creation_date: "2024-01-01T00:00:00.000Z" }],
+          result: { buckets: [{ name: "existing-bucket", creation_date: "2024-01-01T00:00:00.000Z" }] },
         }),
       };
     }
@@ -111,8 +111,12 @@ export function bootstrapStandInFetch() {
         json: async () => ({ config: { name: config, root: true, environment: environments[config], project: "queerglobal" }, success: true }),
       };
     }
-    if (pathStr.includes("api.doppler.com/v3/projects/")) {
-      return { ok: true, json: async () => ({ id: "proj", name: "queerglobal" }) };
+    if (pathStr.startsWith("https://api.doppler.com/v3/projects")) {
+      const u = new URL(pathStr);
+      if (u.pathname !== "/v3/projects/project" || !u.searchParams.get("project")) {
+        throw new Error(`bootstrap stand-in fetch: Doppler project lookup must be /v3/projects/project?project=: ${pathStr}`);
+      }
+      return { ok: true, json: async () => ({ project: { id: u.searchParams.get("project"), name: "queerglobal" } }) };
     }
     throw new Error(`bootstrap stand-in fetch: unexpected url ${url}`);
   };

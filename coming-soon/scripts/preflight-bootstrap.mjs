@@ -62,6 +62,20 @@ export async function preflightBootstrapGithubAdmin(options = {}) {
 }
 
 /**
+ * Doppler's project lookup takes the slug as a query parameter on a fixed path
+ * (GET /v3/projects/project?project=<slug>, as the Doppler CLI calls it in
+ * pkg/http/api.go). Putting the slug in the path hits a different route.
+ *
+ * @param {string} project
+ * @returns {string}
+ */
+export function dopplerProjectUrl(project) {
+  const url = new URL("https://api.doppler.com/v3/projects/project");
+  url.searchParams.set("project", project);
+  return url.toString();
+}
+
+/**
  * @param {{
  *   dopplerToken?: string,
  *   dopplerProject?: string,
@@ -88,7 +102,7 @@ export async function preflightBootstrapDopplerProject(options = {}) {
     return { ok: false, error: "TF_VAR_doppler_project is required." };
   }
 
-  const response = await fetchImpl(`https://api.doppler.com/v3/projects/${dopplerProject}`, {
+  const response = await fetchImpl(dopplerProjectUrl(dopplerProject), {
     headers: {
       Authorization: `Bearer ${dopplerToken}`,
       Accept: "application/json",
