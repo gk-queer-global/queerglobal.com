@@ -134,3 +134,9 @@ variable "r2_api_token_name" {
   description = "Display name for the scoped R2 API token (also written to Doppler by bootstrap)."
   default     = "queerglobal-grandkru-tfstate-r2"
 }
+
+variable "verify_doppler_token_handoff" {
+  type        = bool
+  description = "Check a new Doppler service token and its GitHub secret before the old token is revoked. Only the offline mock test turns this off."
+  default     = true
+}

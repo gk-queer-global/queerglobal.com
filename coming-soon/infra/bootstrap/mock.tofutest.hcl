@@ -149,6 +149,11 @@ run "plan_mock" {
     condition     = doppler_service_token.github_actions_production.access == "read"
     error_message = "Deploy service token must be read-only."
   }
+
+  assert {
+    condition     = length(terraform_data.doppler_token_handoff) == 1
+    error_message = "The service-token handoff check must run by default, so a token rotation verifies the new token before revoking the old one."
+  }
 }
 
 run "apply_mock" {
@@ -167,6 +172,7 @@ run "apply_mock" {
     doppler_bootstrap_config      = "bootstrap"
     production_reviewer_usernames = ["octocat"]
     bootstrap_state_passphrase    = "mock-bootstrap-passphrase"
+    verify_doppler_token_handoff  = false
   }
 
   assert {

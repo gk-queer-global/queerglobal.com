@@ -133,6 +133,11 @@ resource "doppler_service_token" "github_actions_production" {
   access  = "read"
 
   lifecycle {
+    # Rotation (make rotate-doppler-github-token) creates the new token first, installs it in
+    # GitHub and verifies it (terraform_data.doppler_token_handoff) before the old one is
+    # revoked. GKT-2188 review: service-token handoff.
+    create_before_destroy = true
+
     precondition {
       condition     = var.doppler_config != var.doppler_bootstrap_config && !startswith(var.doppler_config, "${var.doppler_bootstrap_config}_")
       error_message = "doppler_config must differ from doppler_bootstrap_config and must not be a branch of it, so the deploy service token cannot read or inherit bootstrap secrets."
@@ -145,4 +150,29 @@ resource "github_actions_environment_secret" "doppler_token" {
   environment     = github_repository_environment.production.environment
   secret_name     = "DOPPLER_TOKEN"
   plaintext_value = doppler_service_token.github_actions_production.key
+}
+
+# Runs after a new service token exists and GitHub holds it, and before OpenTofu destroys the
+# token it replaced. A failed check stops the apply with the old token still active.
+resource "terraform_data" "doppler_token_handoff" {
+  count = var.verify_doppler_token_handoff ? 1 : 0
+
+  triggers_replace = [doppler_service_token.github_actions_production.id]
+
+  depends_on = [github_actions_environment_secret.doppler_token]
+
+  provisioner "local-exec" {
+    command = "node \"${path.module}/../../scripts/verify-doppler-token-handoff.mjs\""
+    environment = {
+      HANDOFF_DOPPLER_TOKEN      = doppler_service_token.github_actions_production.key
+      HANDOFF_DOPPLER_PROJECT    = var.doppler_project
+      HANDOFF_DOPPLER_CONFIG     = var.doppler_config
+      HANDOFF_GITHUB_TOKEN       = var.github_token
+      HANDOFF_GITHUB_OWNER       = var.github_owner
+      HANDOFF_GITHUB_REPO        = var.github_repository
+      HANDOFF_GITHUB_ENVIRONMENT = github_repository_environment.production.environment
+      HANDOFF_SECRET_NAME        = github_actions_environment_secret.doppler_token.secret_name
+      HANDOFF_NOT_BEFORE         = plantimestamp()
+    }
+  }
 }

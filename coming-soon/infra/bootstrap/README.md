@@ -133,7 +133,16 @@ node scripts/bootstrap-generate-passphrase.mjs | doppler secrets set BOOTSTRAP_S
 BOOTSTRAP_ROTATE_PROMOTE_DOPPLER=1 bash scripts/bootstrap-run.sh bash scripts/bootstrap-passphrase-rotate-run.sh
 ```
 
-Rotation refuses to start if `BOOTSTRAP_STATE_PASSPHRASE_NEXT` is missing, empty or equal to the current passphrase, or if `BOOTSTRAP_FIRST_RUN` is set, and it keeps tracing off even under `bash -x`. With `BOOTSTRAP_ROTATE_PROMOTE_DOPPLER=1`, type **`promote`** when prompted after rotation succeeds: the script reads `BOOTSTRAP_STATE_PASSPHRASE_NEXT` from Doppler again, verifies it matches the passphrase the state was re-encrypted with, backs up state so `BOOTSTRAP_STATE_ENCRYPTED` matches the passphrase that becomes current, sets `BOOTSTRAP_STATE_PASSPHRASE` from that Doppler copy on stdin, then deletes `_NEXT`. Leave the flag off to promote later from the Doppler dashboard instead.
+Rotation refuses to start if `BOOTSTRAP_STATE_PASSPHRASE_NEXT` is missing, empty or equal to the current passphrase, if `BOOTSTRAP_FIRST_RUN` is set, or if `infra/bootstrap/terraform.tfstate.pre-rotation` already exists (an earlier rotation did not finish). It keeps tracing off even under `bash -x`.
+
+A recoverable state and passphrase pair exists at every step:
+
+1. Before re-encrypting, the script copies the state to `terraform.tfstate.pre-rotation` (still encrypted with the current passphrase, mode 600, git-ignored).
+2. The verification plan with the new passphrase is read by exit code. 0 (no changes) and 2 (changes unrelated to encryption, reported as a note) both mean the new passphrase decrypts state. Any other exit, a failed re-encryption apply, or an old passphrase that still decrypts restores the snapshot, so local state pairs with the current passphrase again.
+3. With `BOOTSTRAP_ROTATE_PROMOTE_DOPPLER=1`, type **`promote`** when prompted. The script reads `BOOTSTRAP_STATE_PASSPHRASE_NEXT` again and checks it matches the re-encryption passphrase (a mismatch restores the snapshot). It then saves the previous pair as `BOOTSTRAP_STATE_ENCRYPTED_PREVIOUS` and `BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS`. If that fails, nothing current has changed and the snapshot is restored.
+4. It writes the new pair to `BOOTSTRAP_STATE_ENCRYPTED` and `BOOTSTRAP_STATE_PASSPHRASE`, reads both back, and only then deletes `_NEXT` and the local snapshot. Every value goes on stdin.
+
+If promotion stops part way (step 4), the script says so and keeps `_PREVIOUS`, `_NEXT` and the snapshot. To go back to the old pair, copy `BOOTSTRAP_STATE_ENCRYPTED_PREVIOUS` and `BOOTSTRAP_STATE_PASSPHRASE_PREVIOUS` over the current names (stdin, as above), move the snapshot over `terraform.tfstate`, and start again. To finish instead, back up the local state and set `BOOTSTRAP_STATE_PASSPHRASE` from `_NEXT`. The `_PREVIOUS` pair stays in Doppler as a rollback until the next rotation replaces it. Leave the flag off to promote later by hand; the snapshot stays until you delete it.
 
 ## Rotate GitHub DOPPLER_TOKEN
 
@@ -145,6 +154,8 @@ make rotate-doppler-github-token
 ```
 
 That runs `bash scripts/bootstrap-run.sh bash scripts/bootstrap-tofu-apply.sh -replace=doppler_service_token.github_actions_production` after you type `rotate` to confirm, so preflight, restore and the state backup run around the apply.
+
+The old token stays active until its replacement works. The service token has `create_before_destroy`, so OpenTofu creates the new token and writes it to the GitHub environment secret first. Then `terraform_data.doppler_token_handoff` runs `scripts/verify-doppler-token-handoff.mjs`: the new token must read the deploy config, and GitHub must report `DOPPLER_TOKEN` as updated after the plan started. Only then is the old token destroyed. If the check fails, the apply stops with the old token still in Doppler (OpenTofu keeps it as a deposed object). Fix the cause and run the target again; the next successful apply re-runs the check and then removes the old token. The check needs `node` on `PATH` and network access to `api.doppler.com` and `api.github.com`, and it prints no token.
 
 ## Lost bootstrap state (recovery)
 
