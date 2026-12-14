@@ -4,8 +4,8 @@
  * @module check-production-site
  * @exports {string} EXPECTED_COMING_SOON_TITLE - Document title substring required in HTML.
  * @exports {number} EXPECTED_HTTP_STATUS - Required successful HTTP status (200).
- * @exports {htmlContainsTitle} htmlContainsTitle - Test whether HTML includes the title text.
- * @exports {checkComingSoonProduction} checkComingSoonProduction - Fetch URL and validate status + title.
+ * @exports {htmlContainsTitle} htmlContainsTitle - Test whether the HTML's one <title> element is exactly the title text.
+ * @exports {checkComingSoonProduction} checkComingSoonProduction - Fetch URL (no redirects) and validate status, host, title and revision.
  * @exports {checkComingSoonProductionWithRetries} checkComingSoonProductionWithRetries - Retry until success or budget exhausted.
  * @exports {parseRetryConfigFromEnv} parseRetryConfigFromEnv - Read retry settings from environment variables.
  * @exports {runComingSoonCheck} runComingSoonCheck - CLI helper; returns process exit code.
@@ -14,13 +14,16 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { computeSiteRevision, readRevision } from "./lib/site-revision.mjs";
 import { runCliWithErrorReport } from "./lib/sentry-report.mjs";
 
-/** @typedef {{ ok: true, status: number, titleFound: true }} ComingSoonOk */
-/** @typedef {{ ok: false, status: number | null, error: string, bodySnippet?: string }} ComingSoonFail */
+/** @typedef {{ ok: true, status: number, titleFound: true, revision?: string }} ComingSoonOk */
+/** @typedef {{ ok: false, status: number | null, error: string }} ComingSoonFail */
 
 export const EXPECTED_COMING_SOON_TITLE = "Queer Global: coming soon";
 export const EXPECTED_HTTP_STATUS = 200;
+
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_TOTAL_MS = 300_000;
@@ -82,7 +85,8 @@ export function parseRetryConfigFromEnv(env = process.env) {
  * @returns {boolean}
  */
 export function htmlContainsTitle(html, expectedTitle = EXPECTED_COMING_SOON_TITLE) {
-  return html.includes(expectedTitle);
+  const titles = [...html.matchAll(/<title>([^<]*)<\/title>/gi)];
+  return titles.length === 1 && titles[0][1].trim() === expectedTitle;
 }
 
 /**
@@ -90,12 +94,16 @@ export function htmlContainsTitle(html, expectedTitle = EXPECTED_COMING_SOON_TIT
  * @param {{
  *   expectedTitle?: string,
  *   expectedStatus?: number,
+ *   expectedHost?: string,
+ *   expectedRevision?: string,
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
  * }} [options]
  * @returns {Promise<ComingSoonOk | ComingSoonFail>}
  */
 export async function checkComingSoonProduction(url, options = {}) {
+  const expectedHost = (options.expectedHost ?? new URL(url).host).toLowerCase();
+  const expectedRevision = options.expectedRevision;
   const expectedTitle = options.expectedTitle ?? EXPECTED_COMING_SOON_TITLE;
   const expectedStatus = options.expectedStatus ?? EXPECTED_HTTP_STATUS;
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -106,29 +114,52 @@ export async function checkComingSoonProduction(url, options = {}) {
 
   try {
     const response = await fetchImpl(url, {
-      redirect: "follow",
+      // A redirect could land on another host or an older page with the same title.
+      redirect: "manual",
       signal: controller.signal,
       headers: { Accept: "text/html" },
     });
     const status = response.status;
+
+    if (status >= 300 && status < 400) {
+      const location = response.headers?.get?.("location") ?? "";
+      let target = "an unknown location";
+      try {
+        target = new URL(location, url).host || target;
+      } catch {
+        // keep the generic wording; never echo a malformed header into the log
+      }
+      return { ok: false, status, error: `Expected HTTP ${expectedStatus}, got a ${status} redirect to ${target}.` };
+    }
+
+    if (response.url) {
+      const servedHost = new URL(response.url).host.toLowerCase();
+      if (servedHost !== expectedHost) {
+        return { ok: false, status, error: `Response came from ${servedHost}, expected ${expectedHost}.` };
+      }
+    }
+
+    // Bodies are never logged: a failure names what was wrong, not what the page said.
     const body = await response.text();
 
     if (status !== expectedStatus) {
-      return {
-        ok: false,
-        status,
-        error: `Expected HTTP ${expectedStatus}, got ${status}.`,
-        bodySnippet: body.slice(0, 240),
-      };
+      return { ok: false, status, error: `Expected HTTP ${expectedStatus}, got ${status}.` };
     }
 
     if (!htmlContainsTitle(body, expectedTitle)) {
-      return {
-        ok: false,
-        status,
-        error: `Response body did not include title text: ${expectedTitle}`,
-        bodySnippet: body.slice(0, 240),
-      };
+      return { ok: false, status, error: `Page title is not exactly: ${expectedTitle}` };
+    }
+
+    if (expectedRevision !== undefined) {
+      const served = readRevision(body);
+      if (served !== expectedRevision) {
+        return {
+          ok: false,
+          status,
+          error: `Page revision is ${served === null ? "missing" : served}, expected ${expectedRevision} (an older or different release is being served).`,
+        };
+      }
+      return { ok: true, status, titleFound: true, revision: served };
     }
 
     return { ok: true, status, titleFound: true };
@@ -237,21 +268,21 @@ export async function checkComingSoonProductionWithRetries(url, options = {}) {
 
 /**
  * @param {string[]} argv
+ * @param {{ expectedRevision?: string, publicDir?: string } & Parameters<typeof checkComingSoonProductionWithRetries>[1]} [options]
  * @returns {Promise<number>}
  */
-export async function runComingSoonCheck(argv = process.argv.slice(2)) {
+export async function runComingSoonCheck(argv = process.argv.slice(2), options = {}) {
   const url = argv[0] ?? "https://queerglobal.grandkru.com";
-  const result = await checkComingSoonProductionWithRetries(url);
+  // The revision of the checked-out public/ is the one this job deployed (or redeployed from a release tag).
+  const expectedRevision = options.expectedRevision ?? computeSiteRevision(options.publicDir ?? PUBLIC_DIR);
+  const result = await checkComingSoonProductionWithRetries(url, { ...options, expectedRevision });
   if (result.ok) {
-    console.log(`OK ${url} returned ${result.status} with expected title.`);
+    console.log(`OK ${url} returned ${result.status} with the expected title and revision ${expectedRevision}.`);
     return 0;
   }
   console.error(`Production check failed for ${url}: ${result.error}`);
   if (result.status !== null) {
     console.error(`HTTP status: ${result.status}`);
-  }
-  if (result.bodySnippet) {
-    console.error(`Body snippet: ${result.bodySnippet}`);
   }
   return 1;
 }
