@@ -59,6 +59,39 @@ describe("probePreviousWorker", () => {
     assert.equal(urls.length, 1, "no domain lookup is needed when a version exists");
   });
 
+  it("refuses to deploy over a traffic split that rollback could not restore", async () => {
+    const other = "66666666-7777-4888-9999-000000000000";
+    const { fetchImpl } = fakeCloudflare({
+      deployments: reply(200, {
+        success: true,
+        result: { deployments: [{ versions: [{ version_id: VERSION, percentage: 90 }, { version_id: other, percentage: 10 }] }] },
+      }),
+    });
+    await assert.rejects(probePreviousWorker({ ...INPUT, fetchImpl }), /traffic split .*90%.*10%/);
+  });
+
+  it("records the first version with traffic over a split when the caller allows it (manual rollback)", async () => {
+    const other = "66666666-7777-4888-9999-000000000000";
+    const { fetchImpl } = fakeCloudflare({
+      deployments: reply(200, {
+        success: true,
+        result: { deployments: [{ versions: [{ version_id: VERSION, percentage: 90 }, { version_id: other, percentage: 10 }] }] },
+      }),
+    });
+    assert.deepEqual(await probePreviousWorker({ ...INPUT, fetchImpl, allowSplit: true }), { kind: "existing", versionId: VERSION });
+  });
+
+  it("accepts a deployment whose second version carries 0% of traffic", async () => {
+    const other = "66666666-7777-4888-9999-000000000000";
+    const { fetchImpl } = fakeCloudflare({
+      deployments: reply(200, {
+        success: true,
+        result: { deployments: [{ versions: [{ version_id: VERSION, percentage: 100 }, { version_id: other, percentage: 0 }] }] },
+      }),
+    });
+    assert.deepEqual(await probePreviousWorker({ ...INPUT, fetchImpl }), { kind: "existing", versionId: VERSION });
+  });
+
   it("proves a first deploy only with the not-found code and no custom domain", async () => {
     const { fetchImpl, urls } = fakeCloudflare({ deployments: SCRIPT_NOT_FOUND, domains: NO_DOMAINS });
     const r = await probePreviousWorker({ ...INPUT, fetchImpl });

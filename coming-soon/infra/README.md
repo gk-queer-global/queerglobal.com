@@ -78,6 +78,21 @@ TF_VAR_bootstrap_state_passphrase=mock-bootstrap-passphrase-for-ci tofu -chdir=i
 
 Normal deploys run **OpenTofu plan** then **apply** in GitHub Actions: `run-infra-tofu-plan.sh` writes a plan and stamps it with `GITHUB_RUN_ID`; `run-infra-tofu-apply.sh` refuses to apply unless the stamp matches the current run. The deploy job requires the **production** environment (manual approval).
 
+### Traffic splits
+
+Rollback deploys one version at 100%. If the Worker's traffic is split across versions when a deploy or release redeploy starts, the capture step stops before plan and apply, because a rollback couldn't put the split back. Move traffic to one version first (for example with the manual Worker rollback).
+
+### When the apply itself fails
+
+A failed apply can still change production. OpenTofu may publish the new Worker version and then fail on the custom domain. The step **Recover from a failed apply** runs only in that case. It reads what the Worker serves now and compares it with the version captured before apply (`scripts/apply-failure-recovery.mjs`):
+
+- The captured version is still live: nothing on the Worker changed, and no write is sent.
+- A different version is live: it deploys the captured version at 100% and reads the deployments back to confirm it.
+- First deploy (the capture step wrote the first-deploy marker): it runs `run-infra-first-deploy-cleanup.sh`, which destroys only what OpenTofu recorded in state and checks each identity first.
+- Anything it can't explain (an empty capture file, a Worker that existed and is now gone, a deployment with no usable version, an API error) stops the step with an error and changes nothing. Recover by hand from the job log.
+
+The job still fails, because the apply failed. Manual check: `npm test` runs the module's unit and stand-in Cloudflare tests and runs this step's shell body with stand-in `doppler`, `node` and `bash` commands.
+
 ## No local apply
 
 There is no break-glass apply script. `scripts/run-infra-tofu-apply.sh` applies only a plan that `scripts/run-infra-tofu-plan.sh` wrote and stamped earlier in the same workflow run, inside a job that needs the **production** environment approval. Run without that stamped plan, it refuses before calling OpenTofu.
@@ -91,4 +106,10 @@ Do not attach `queerglobal.com` from this stack.
 In GitHub Actions, run **Deploy production** via **Run workflow** and approve the **production** environment for the rollback or redeploy job:
 
 - `rollback_version_id`: Cloudflare Workers version UUID (fast Worker rollback). Runs `npm test` in a dedicated job first, then rollback after approval.
-- `rollback_release_tag`: Git tag from a prior deploy (OpenTofu redeploy). Skips the push **test** job because release tags are created only after deploy smoke and recheck passed for that tag; the workflow comment documents this. Plan/apply still use the CI plan stamp, and smoke/recheck run after redeploy.
+- `rollback_release_tag`: Git tag from a prior deploy (OpenTofu redeploy). A release tag only proves its commit is on `main`, not that the release passed, so the job runs the release commit's own `npm test` and OpenTofu mock tests before plan. Plan/apply still use the CI plan stamp, and smoke/recheck run after redeploy.
+
+Both paths record the Worker version that is live before they start and check the site afterwards. If the operation or the check fails, the job puts the recorded version back and reads the deployments to confirm it (`scripts/apply-failure-recovery.mjs`), then still fails:
+
+- Worker rollback: the check is `check-production-site.mjs --any-revision`, which checks status, host, no redirects and the exact title, but not the page revision, since this checkout can't know an older version's revision. It refuses to start when no Worker exists. It may start over a traffic split (ending one is a reason to run it); a failed check then restores the first version that had traffic at 100%, not the split.
+- Release redeploy: the check is the full smoke test with the release's revision. A failed apply or smoke test restores the recorded version, or runs the first-deploy cleanup on a proven first deploy. A failed Activism check does not restore anything, so an unrelated outage can't undo a redeploy. Restoring the Worker version doesn't undo an infra change the release made to the custom domain; that shows in the job's plan output.
+- The redeploy runs the release's own scripts, so the restore step needs a tag made by this workflow after this change merges. No `release/` tags exist yet.
