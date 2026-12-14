@@ -316,13 +316,52 @@ jobs:
       - name: Install Doppler CLI
         uses: DopplerHQ/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
 
+      # Both manual recovery paths record what is live first, check the site after,
+      # and put the recorded version back when the check fails (GKT-2188 review,
+      # "manual recovery paths can leave a broken release live").
+      - name: Capture live Worker version before rollback
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
+            node scripts/capture-worker-version.mjs .pre-operation-version
+          if [ "$(tr -d '\n' < .pre-operation-version)" = "__NO_PREVIOUS_WORKER__" ]; then
+            echo "There is no Worker to roll back; nothing was run." >&2
+            exit 1
+          fi
+
       - name: Roll back Worker
+        id: operation
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           ROLLBACK_VERSION_ID: ${{ inputs.rollback_version_id }}
         run: |
           doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
             env WORKER_NAME=queerglobal-grandkru node scripts/worker-rollback.mjs "$ROLLBACK_VERSION_ID"
+
+      # The target version's page revision isn't known to this checkout, so the check
+      # skips the revision and keeps status, host, no redirects and the exact title.
+      - name: Production check after rollback
+        id: check
+        run: node scripts/check-production-site.mjs https://queerglobal.grandkru.com --any-revision
+
+      - name: Restore the pre-rollback version on a failed rollback or check
+        if: failure() && (steps.operation.outcome == 'failure' || steps.check.outcome == 'failure')
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
+            node scripts/apply-failure-recovery.mjs .pre-operation-version .restore-action
+          action="$(tr -d '\n' < .restore-action)"
+          case "$action" in
+            none|rollback)
+              echo "Restore after failed manual rollback: $action"
+              ;;
+            *)
+              echo "Unexpected restore action: $action" >&2
+              exit 1
+              ;;
+          esac
 
   # Skips the push test job: release tags are created only after deploy smoke and recheck passed.
   redeploy_release_tag:
@@ -393,6 +432,14 @@ jobs:
       - name: Install Doppler CLI
         uses: DopplerHQ/cli-action@014df23b1329b615816a38eb5f473bb9000700b1 # v3
 
+      - name: Capture live Worker version before redeploy
+        id: redeploy_capture
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
+            node scripts/capture-worker-version.mjs .pre-operation-version
+
       - name: OpenTofu plan from release tag
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -402,6 +449,7 @@ jobs:
             bash scripts/run-infra-tofu-plan.sh
 
       - name: OpenTofu apply release tag plan
+        id: redeploy_apply
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           ROLLBACK_RELEASE_TAG: ${{ inputs.rollback_release_tag }}
@@ -414,7 +462,34 @@ jobs:
           '
 
       - name: Production smoke test after redeploy
+        id: redeploy_smoke
         run: node scripts/check-production-site.mjs https://queerglobal.grandkru.com
 
       - name: Activism unchanged check after redeploy
         run: node scripts/check-activism-unchanged.mjs https://activism.grandkru.com
+
+      # A failed redeploy (a partial apply or a failed smoke test) puts back the Worker
+      # version that was live before it, or cleans up on a proven first deploy. The
+      # Activism check doesn't trigger this: an unrelated outage there must not undo a
+      # redeploy (GKT-2188 review).
+      - name: Restore the pre-redeploy version on a failed redeploy
+        if: failure() && steps.redeploy_capture.outcome == 'success' && (steps.redeploy_apply.outcome == 'failure' || steps.redeploy_smoke.outcome == 'failure')
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID -- \
+            node scripts/apply-failure-recovery.mjs .pre-operation-version .restore-action
+          action="$(tr -d '\n' < .restore-action)"
+          case "$action" in
+            none|rollback)
+              echo "Restore after failed redeploy: $action"
+              ;;
+            cleanup)
+              doppler run --only-secrets CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID,TF_STATE_BUCKET,TF_STATE_KEY,TF_STATE_REGION,TF_STATE_ENDPOINT,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- \
+                bash scripts/run-infra-first-deploy-cleanup.sh .pre-operation-version
+              ;;
+            *)
+              echo "Unknown restore action: $action" >&2
+              exit 1
+              ;;
+          esac

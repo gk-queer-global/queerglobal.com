@@ -201,7 +201,7 @@ describe("deploy workflow: recovery after a failed apply", () => {
    *
    * @param {string} action
    */
-  function runStep(action) {
+  function runStep(action, name = stepName) {
     const dir = mkdtempTracked("apply-recovery-step-");
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
@@ -213,11 +213,11 @@ describe("deploy workflow: recovery after a failed apply", () => {
     );
     fs.writeFileSync(
       path.join(bin, "node"),
-      `#!/bin/sh\necho "node $*" >> "${log}"\nprintf '%s\\n' "${action}" > "$3"\n`,
+      `#!/bin/sh\necho "node $*" >> "${log}"\nfor last in "$@"; do :; done\nprintf '%s\\n' "${action}" > "$last"\n`,
       { mode: 0o755 },
     );
     fs.writeFileSync(path.join(bin, "bash-stub"), `#!/bin/sh\necho "bash $*" >> "${log}"\n`, { mode: 0o755 });
-    const body = workflowStepRun(yaml, stepName).replace(/\bbash scripts\//g, "bash-stub scripts/");
+    const body = workflowStepRun(yaml, name).replace(/\bbash scripts\//g, "bash-stub scripts/");
     const r = spawnSync("/bin/bash", ["-eo", "pipefail", "-c", body], {
       cwd: dir,
       env: { PATH: `${bin}:/usr/bin:/bin`, DOPPLER_TOKEN: "stand-in" },
@@ -247,5 +247,89 @@ describe("deploy workflow: recovery after a failed apply", () => {
     const r = runStep("guess");
     assert.notEqual(r.status, 0);
     assert.doesNotMatch(r.calls, /run-infra-first-deploy-cleanup/);
+  });
+});
+
+describe("deploy workflow: manual recovery paths check the result and restore on failure", () => {
+  const yaml = fs.readFileSync(DEPLOY_WORKFLOW_PATH, "utf8");
+
+  /** @param {string} jobId */
+  function job(jobId) {
+    const start = yaml.indexOf(`\n  ${jobId}:\n`);
+    assert.notEqual(start, -1, `missing job ${jobId}`);
+    const rest = yaml.slice(start + 1);
+    const next = rest.slice(1).search(/\n  [A-Za-z0-9_]+:\n/);
+    return next === -1 ? rest : rest.slice(0, next + 1);
+  }
+
+  /** @param {string} block @param {string} name */
+  function stepIf(block, name) {
+    const start = block.indexOf(`- name: ${name}`);
+    assert.notEqual(start, -1, `missing step ${name}`);
+    const m = /\n\s+if: (.*)\n/.exec(block.slice(start, block.indexOf("run:", start)));
+    return m ? m[1] : "";
+  }
+
+  /** Same stand-ins as above, for any named step. */
+  function runNamedStep(name, action) {
+    const dir = mkdtempTracked("manual-recovery-step-");
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    const log = path.join(dir, "calls.log");
+    fs.writeFileSync(path.join(bin, "doppler"), `#!/bin/sh\necho "doppler $*" >> "${log}"\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "node"), `#!/bin/sh\necho "node $*" >> "${log}"\nfor last in "$@"; do :; done\nprintf '%s\\n' "${action}" > "$last"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "bash-stub"), `#!/bin/sh\necho "bash $*" >> "${log}"\n`, { mode: 0o755 });
+    const body = workflowStepRun(yaml, name).replace(/\bbash scripts\//g, "bash-stub scripts/");
+    const r = spawnSync("/bin/bash", ["-eo", "pipefail", "-c", body], { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin`, DOPPLER_TOKEN: "stand-in" }, encoding: "utf8" });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+    rmTracked(dir);
+    return { status: r.status, calls };
+  }
+
+  it("Worker rollback: captures first, checks after, restores on a failed rollback or check", () => {
+    const rb = job("rollback");
+    const capture = rb.indexOf("- name: Capture live Worker version before rollback");
+    const op = rb.indexOf("- name: Roll back Worker\n");
+    const check = rb.indexOf("- name: Production check after rollback");
+    const restore = rb.indexOf("- name: Restore the pre-rollback version on a failed rollback or check");
+    assert.ok(capture !== -1 && capture < op && op < check && check < restore, "capture, rollback, check, restore in that order");
+    assert.match(rb, /check-production-site\.mjs https:\/\/queerglobal\.grandkru\.com --any-revision/);
+    assert.equal(
+      stepIf(rb, "Restore the pre-rollback version on a failed rollback or check"),
+      "failure() && (steps.operation.outcome == 'failure' || steps.check.outcome == 'failure')",
+    );
+  });
+
+  it("Worker rollback: refuses to start when there is no Worker to roll back", () => {
+    const r = runNamedStep("Capture live Worker version before rollback", "__NO_PREVIOUS_WORKER__");
+    assert.notEqual(r.status, 0);
+    assert.match(r.calls, /capture-worker-version\.mjs \.pre-operation-version/);
+  });
+
+  it("Worker rollback: restore never runs the OpenTofu cleanup", () => {
+    assert.equal(runNamedStep("Restore the pre-rollback version on a failed rollback or check", "rollback").status, 0);
+    const r = runNamedStep("Restore the pre-rollback version on a failed rollback or check", "cleanup");
+    assert.notEqual(r.status, 0);
+    assert.doesNotMatch(r.calls, /run-infra-first-deploy-cleanup/);
+  });
+
+  it("release redeploy: captures before plan and restores on a failed apply or smoke test, not on Activism", () => {
+    const rd = job("redeploy_release_tag");
+    const capture = rd.indexOf("- name: Capture live Worker version before redeploy");
+    assert.ok(capture !== -1 && capture < rd.indexOf("- name: OpenTofu plan from release tag"), "capture before plan");
+    const name = "Restore the pre-redeploy version on a failed redeploy";
+    assert.ok(rd.indexOf(`- name: ${name}`) > rd.indexOf("- name: Production smoke test after redeploy"));
+    const cond = stepIf(rd, name);
+    assert.match(cond, /steps\.redeploy_capture\.outcome == 'success'/);
+    assert.match(cond, /steps\.redeploy_apply\.outcome == 'failure'/);
+    assert.match(cond, /steps\.redeploy_smoke\.outcome == 'failure'/);
+    assert.doesNotMatch(cond, /activism/i);
+  });
+
+  it("release redeploy: restore runs the first-deploy cleanup only for cleanup", () => {
+    const name = "Restore the pre-redeploy version on a failed redeploy";
+    assert.match(runNamedStep(name, "cleanup").calls, /run-infra-first-deploy-cleanup\.sh \.pre-operation-version/);
+    assert.doesNotMatch(runNamedStep(name, "rollback").calls, /run-infra-first-deploy-cleanup/);
+    assert.notEqual(runNamedStep(name, "guess").status, 0);
   });
 });

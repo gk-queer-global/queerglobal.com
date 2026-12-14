@@ -23,6 +23,9 @@ import { runCliWithErrorReport } from "./lib/sentry-report.mjs";
 export const EXPECTED_COMING_SOON_TITLE = "Queer Global: coming soon";
 export const EXPECTED_HTTP_STATUS = 200;
 
+/** CLI flag: skip the revision check (manual Worker rollback to an older version). */
+export const ANY_REVISION_FLAG = "--any-revision";
+
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -272,12 +275,20 @@ export async function checkComingSoonProductionWithRetries(url, options = {}) {
  * @returns {Promise<number>}
  */
 export async function runComingSoonCheck(argv = process.argv.slice(2), options = {}) {
-  const url = argv[0] ?? "https://queerglobal.grandkru.com";
+  // `--any-revision` is for a manual rollback to a Worker version whose page revision
+  // this checkout can't know. Status, host, redirects and the exact title are still
+  // checked (GKT-2188 review, manual recovery health checks).
+  const anyRevision = argv.includes(ANY_REVISION_FLAG);
+  const positional = argv.filter((a) => a !== ANY_REVISION_FLAG);
+  const url = positional[0] ?? "https://queerglobal.grandkru.com";
   // The revision of the checked-out public/ is the one this job deployed (or redeployed from a release tag).
-  const expectedRevision = options.expectedRevision ?? computeSiteRevision(options.publicDir ?? PUBLIC_DIR);
+  const expectedRevision = anyRevision
+    ? undefined
+    : (options.expectedRevision ?? computeSiteRevision(options.publicDir ?? PUBLIC_DIR));
   const result = await checkComingSoonProductionWithRetries(url, { ...options, expectedRevision });
   if (result.ok) {
-    console.log(`OK ${url} returned ${result.status} with the expected title and revision ${expectedRevision}.`);
+    const what = anyRevision ? "(any revision)" : `and revision ${expectedRevision}`;
+    console.log(`OK ${url} returned ${result.status} with the expected title ${what}.`);
     return 0;
   }
   console.error(`Production check failed for ${url}: ${result.error}`);

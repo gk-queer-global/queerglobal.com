@@ -208,4 +208,36 @@ describe("checkComingSoonProduction host, redirect and revision (GKT-2188 review
     assert.doesNotMatch(lines.join("\n"), /SECRET-BODY-TEXT/);
     assert.match(lines.join("\n"), /expected aaaaaaaaaaaaaaaa/);
   });
+  it("--any-revision accepts an older release's page (manual Worker rollback)", async () => {
+    const orig = { log: console.log, error: console.error };
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      const code = await runComingSoonCheck([URL_, "--any-revision"], {
+        expectedRevision: "aaaaaaaaaaaaaaaa",
+        maxTotalMs: 0,
+        logFn: () => {},
+        fetchImpl: fake({ body: page("bbbbbbbbbbbbbbbb") }),
+      });
+      assert.equal(code, 0);
+    } finally {
+      Object.assign(console, orig);
+    }
+  });
+
+  it("--any-revision still fails a page without the exact title", async () => {
+    const orig = { log: console.log, error: console.error };
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      const code = await runComingSoonCheck(["--any-revision", URL_], {
+        maxTotalMs: 0,
+        logFn: () => {},
+        fetchImpl: fake({ body: "<html><head><title>Something else</title></head></html>" }),
+      });
+      assert.equal(code, 1);
+    } finally {
+      Object.assign(console, orig);
+    }
+  });
 });

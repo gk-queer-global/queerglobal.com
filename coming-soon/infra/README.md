@@ -103,3 +103,9 @@ In GitHub Actions, run **Deploy production** via **Run workflow** and approve th
 
 - `rollback_version_id`: Cloudflare Workers version UUID (fast Worker rollback). Runs `npm test` in a dedicated job first, then rollback after approval.
 - `rollback_release_tag`: Git tag from a prior deploy (OpenTofu redeploy). Skips the push **test** job because release tags are created only after deploy smoke and recheck passed for that tag; the workflow comment documents this. Plan/apply still use the CI plan stamp, and smoke/recheck run after redeploy.
+
+Both paths record the Worker version that is live before they start and check the site afterwards. If the operation or the check fails, the job puts the recorded version back and reads the deployments to confirm it (`scripts/apply-failure-recovery.mjs`), then still fails:
+
+- Worker rollback: the check is `check-production-site.mjs --any-revision`, which checks status, host, no redirects and the exact title, but not the page revision, since this checkout can't know an older version's revision. It refuses to start when no Worker exists.
+- Release redeploy: the check is the full smoke test with the release's revision. A failed apply or smoke test restores the recorded version, or runs the first-deploy cleanup on a proven first deploy. A failed Activism check does not restore anything, so an unrelated outage can't undo a redeploy. Restoring the Worker version doesn't undo an infra change the release made to the custom domain; that shows in the job's plan output.
+- The redeploy runs the release's own scripts, so the restore step needs a tag made by this workflow after this change merges. No `release/` tags exist yet.
