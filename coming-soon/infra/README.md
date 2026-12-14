@@ -3,7 +3,8 @@
 This stack deploys the coming-soon Worker (`public/` assets) and attaches the
 custom domain `queerglobal.grandkru.com` in the `grandkru.com` zone.
 
-Production deploys run from `.github/workflows/deploy-production.yml` after
+Production deploys run from `.github/workflows/coming-soon-deploy-production.yml`
+(at the repository root) after
 merge to `main`, with GitHub Environment `production` approval.
 
 ## Bootstrap (required before first merge)

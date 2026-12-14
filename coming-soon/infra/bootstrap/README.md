@@ -100,7 +100,7 @@ The passphrase must be at least 16 characters.
 
 After each successful apply, `bash scripts/bootstrap-tofu-apply.sh` runs `scripts/bootstrap-state-backup.sh`, which pipes the encrypted local state into `BOOTSTRAP_STATE_ENCRYPTED` on stdin. If backup fails, the run fails and the local state path is printed. If the state file is missing, backup exits with an error instead of skipping.
 
-On a fresh machine, `bash scripts/bootstrap-tofu-init.sh` restores from `BOOTSTRAP_STATE_ENCRYPTED` when the local file is missing. For the first bootstrap on a new machine with no backup yet, set `BOOTSTRAP_FIRST_RUN=1` so a missing Doppler backup does not abort init.
+On a fresh machine, `bash scripts/bootstrap-tofu-init.sh` restores from `BOOTSTRAP_STATE_ENCRYPTED` when the local file is missing. For the first bootstrap on a new machine with no backup yet, set `BOOTSTRAP_FIRST_RUN=1` so a missing Doppler backup does not abort init. Only a backup Doppler reports as missing is skipped; an auth, network or other Doppler error still stops init, so a run never starts from empty state while a backup exists.
 
 ## Apply workflow (local state only)
 
@@ -137,9 +137,10 @@ Rotation refuses to start if `BOOTSTRAP_STATE_PASSPHRASE_NEXT` is missing, empty
 
 ## Rotate GitHub DOPPLER_TOKEN
 
-Re-running a normal apply does **not** rotate the Doppler service token. From the repo root (the target loads the bootstrap tokens through `scripts/bootstrap-run.sh`):
+Re-running a normal apply does **not** rotate the Doppler service token. The Makefile lives in `coming-soon/`, so run the target from there (it loads the bootstrap tokens through `scripts/bootstrap-run.sh`):
 
 ```bash
+cd coming-soon
 make rotate-doppler-github-token
 ```
 
@@ -149,16 +150,17 @@ That runs `bash scripts/bootstrap-run.sh bash scripts/bootstrap-tofu-apply.sh -r
 
 If local state is lost but `BOOTSTRAP_STATE_ENCRYPTED` exists in the bootstrap Doppler config, run `bash scripts/bootstrap-tofu-init.sh` to restore automatically.
 
-If both are lost but Cloudflare, GitHub, and Doppler resources still exist, recreate state with `tofu import` after init. Examples (adjust IDs from the live APIs):
+If both are lost but Cloudflare, GitHub, and Doppler resources still exist, recreate state with `tofu import` after init. Run the imports from `coming-soon/` against the bootstrap stack (`-chdir=infra/bootstrap`), with the same tokens and state passphrase loaded that `scripts/bootstrap-tofu-apply.sh` uses. Examples (adjust IDs from the live APIs):
 
 ```bash
-tofu import cloudflare_r2_bucket.tf_state "$ACCOUNT_ID/$BUCKET_NAME"
-tofu import cloudflare_account_token.tf_state_r2 "$R2_TOKEN_ID"
-tofu import cloudflare_account_token.deploy_workers "$DEPLOY_TOKEN_ID"
-tofu import github_repository_environment.production "$REPO:production"
-tofu import github_repository_environment_deployment_policy.production_main "$REPO:production:main"
-tofu import doppler_service_token.github_actions_production "$PROJECT/$CONFIG/$TOKEN_SLUG"
-tofu import github_actions_environment_secret.doppler_token "$REPO:production:DOPPLER_TOKEN"
+cd coming-soon
+tofu -chdir=infra/bootstrap import cloudflare_r2_bucket.tf_state "$ACCOUNT_ID/$BUCKET_NAME"
+tofu -chdir=infra/bootstrap import cloudflare_account_token.tf_state_r2 "$R2_TOKEN_ID"
+tofu -chdir=infra/bootstrap import cloudflare_account_token.deploy_workers "$DEPLOY_TOKEN_ID"
+tofu -chdir=infra/bootstrap import github_repository_environment.production "$REPO:production"
+tofu -chdir=infra/bootstrap import github_repository_environment_deployment_policy.production_main "$REPO:production:main"
+tofu -chdir=infra/bootstrap import doppler_service_token.github_actions_production "$PROJECT/$CONFIG/$TOKEN_SLUG"
+tofu -chdir=infra/bootstrap import github_actions_environment_secret.doppler_token "$REPO:production:DOPPLER_TOKEN"
 ```
 
 Import each `doppler_secret.*` by Doppler secret name if needed, then run `tofu plan` until clean.
