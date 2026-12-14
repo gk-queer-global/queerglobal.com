@@ -37,6 +37,7 @@ function dopplerBootstrapStub(opts = {}) {
     "doppler",
     `case "$*" in
   *get*BOOTSTRAP_STATE_PASSPHRASE*) printf '%s' 'mock-bootstrap-passphrase-for-ci' ;;
+  *get*BOOTSTRAP_STATE_ENCRYPTED*) echo "Doppler Error: Could not find requested secret: BOOTSTRAP_STATE_ENCRYPTED" >&2; exit 1 ;;
   *set*BOOTSTRAP_STATE_ENCRYPTED*) ${backupLog ? `cat >> "${backupLog}"` : "cat >/dev/null"} ;;
   *set*) exit 0 ;;
 esac
@@ -266,7 +267,11 @@ exit 0`,
 
   it("passes -replace through to tofu apply after preflight", () => {
     const log = path.join(mkdtempTracked("tofu-apply-"), "argv.log");
-    const tofu = stubBin("tofu", `echo "$*" >> "${log}"; exit 0`);
+    // Like real tofu, a first apply writes the state file that the backup step then reads.
+    const tofu = stubBin(
+      "tofu",
+      `echo "$*" >> "${log}"; case "$*" in *" apply"*) printf '%s' '{"version":4}' > infra/bootstrap/terraform.tfstate ;; esac; exit 0`,
+    );
     const node = stubBin(
       "node",
       `case "$*" in *preflight-bootstrap.mjs*) exit 0 ;; *bootstrap-export-committed-env.mjs*) exec "${process.execPath}" "$@" ;; *) exit 1 ;; esac`,
