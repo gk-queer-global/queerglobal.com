@@ -27,6 +27,8 @@ jobs:
         run: npm test
       - name: Login limit end to end (wrangler pages dev, GKT-2204)
         run: node scripts/login-throttle-e2e.mjs
+      - name: Upload has no Functions source, and the Functions bundle has the gate (GKT-2204)
+        run: node scripts/verify-pages-bundle.mjs
       - name: Reject absolute queerglobal.com internal links
         run: bash scripts/reject-absolute-internal-links.sh
 
@@ -70,8 +72,11 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Stage site (static assets + Pages Functions middleware)
-        run: rsync -a --exclude='.*' --exclude=scripts --exclude=tests --exclude=migrations --exclude=package.json ./ "$RUNNER_TEMP/site/"
+      # Static assets only. `wrangler pages deploy` compiles the password gate
+      # from ./functions in the repo root (the step's working directory), so
+      # functions/ stays out of the upload (GKT-2204).
+      - name: Stage site (static assets only; Functions build from ./functions)
+        run: node scripts/stage-pages-site.mjs "$RUNNER_TEMP/site"
       - name: Require Pages project (do not create)
         run: bash scripts/ensure-pages-project.sh "$PAGES_PROJECT"
       - id: wrangler
